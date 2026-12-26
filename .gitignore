@@ -1,0 +1,36 @@
+# Python and local tooling
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage*
+htmlcov/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Credentials
+.env
+.env.*
+*.pem
+*.pfx
+*.key
+credentials*.json
+secrets*.json
+
+# New experiment data requires individual review.
+*.log
+*.err
+*.out
+*.jsonl
+/runs/
+/results/*
+/benchmarks/results/*
+/whole/data/

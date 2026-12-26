@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "strata-react"
+version = "0.4.0"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "deepagents",
+    "langchain",
+    "langchain-core",
+    "langgraph",
+    "tiktoken",
+    "pydantic",
+    "pytest",
+    "pytest-asyncio",
+    "uuid-utils==0.15.0",
+    "regex==2026.5.9",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/strata_react"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"

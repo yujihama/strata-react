@@ -1,0 +1,279 @@
+{
+  "original_sha256": {
+    "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "analyze.py": "972d229d4ed562ec9eec7731a2af5db72e1a62509a42f794febc2ef17b00b34e",
+    "data/audit.json": "0631af690368f09b30c5f13cd4ba7ce3f8e2054e366fc6a732a2dc0873ab021b",
+    "data/critical.csv": "8cb5d95b7481d3d041958981dc8a723972cf6690e762e7ea895edaef73a18a8e",
+    "data/long.jsonl": "dcd921b1a223190f745c40c204366292e0dccbfa0433df732160eab70402638a",
+    "data/main.jsonl": "e0311d61eb0b9a53e86fd0553e7fd7077471b4e36953082cb5a4738be64d5ac6",
+    "data/marathon.jsonl": "9d942f74fa350efe4856e9de3b39f3f6140e1433133c2575135ea1f51ea3b192",
+    "data/named.jsonl": "8c8cd9b5a8e84fc4287015a29dc629c33b56113473e47e34535141a8e92ecd5c",
+    "data/paired.csv": "01c2d9b4a04fdb9adff98983ef6192107731b431e66c021facfbd780600fc6b5",
+    "data/phases.csv": "e42379453c411993d1dc09554ce9debcc7303115019976b3783bb2acd0940a60",
+    "data/pilot.jsonl": "06378426d3372214ef0e532bdd8717ef6cd52d2bd72eba7eed6c309791834bd6",
+    "data/probe.jsonl": "b07b69644f34c9336c5597f26df3b40820e063cd01642fba9770df413dfc54e8",
+    "data/summary.csv": "90f03c7eb360520c3b59b07f68d8a411f39e04eda0c562fa1bbb6888c4639290",
+    "data/trials.csv": "21fd12027c46f9f1855246c70942e0f5a84e4e50becb127d0b7d79a830e0b221",
+    "extended.py": "9a0d84acb17e90b08229013af1481506cadab1b0d6dbfa58853123c40cae656f",
+    "frozen.json": "90932f3a4cb982fddd5446f355738c19d1b24ee10f723a7d6c52903c720087a9",
+    "limit.json": "b0a35a511ae5b2984669775cc5475632ee2bc9c1d90743f6c05dc0c3f20fc7f9",
+    "lock.py": "7433f6dc96b41f3c1d163c0000d341793098a10e1737469c2acbed758bd8cc61",
+    "METHODS.md": "98be14484c5e194a08222c2353127868f30db05b63e73da52f09a5080d72f251",
+    "named.json": "28518a8c9d1d58264807623e6acf9d8ddffea573472ec879535ab3ddf44e83eb",
+    "named.py": "b53311aceb79103902b946056aff0d0ec3c0e76fd263626acbe009e1f7b188ff",
+    "opt.py": "c8eb81f0c19aebb72a26fdd2956dd9460ff1837af7dbdc8ea202e2bfed6717ed",
+    "Overview.html": "f571621366423c2be7a9c0122dddef52d4f01c90bda8927a3e5ea2ad88e7cdc4",
+    "overview.py": "2a186d7fba070eee671488da4a4174127dadfd88fe4ecd2ec694c4375714fbc5",
+    "phases.py": "2c2eb41befb4a283b42532b4c922b3f638afb6a73f88a27041ada1bb81d03ef2",
+    "plan.py": "b80bd3b738ee8011b2fc65b405789e8f0843a6859ae76307b2d3fb64308431c3",
+    "REPORT.md": "7399c58e437e36f8e55bcc9c06e67a3c175cdc31b5a719447d74df29b7221306",
+    "run.py": "009578a076bf890c18728ba2fb11d808052bae013dea94b50743f2b75288549f",
+    "TABLES.md": "c90c82ec4e1fd84d44b27a72bdd9171ee44e494f089d40d10f09ee2df90bb26b",
+    "tables.py": "530b91c66ff4e1a2b9b1e7e7f522659fc5054c8d1800bdc7704ffdddc846918c",
+    "test_whole.py": "fe2967735747aebfd2ed036ed3e7353e5c0dc30ffdb05b91ef8a8a930f913d3c",
+    "Timeline.html": "7007c75589005f7e1575da6dfa2cf379b789724fde245fcdd5e7b297e1b6d22e",
+    "timeline.py": "26f713ec7e30d2d536ea0258d49a46f465d8996dbb4dacf156cbdbb290f9ed6d"
+  },
+  "original_configs": {
+    "frozen.json": {
+      "at": "2026-12-26T15:32:52.885931+00:00",
+      "inputs": {
+        "whole/run.py": "009578a076bf890c18728ba2fb11d808052bae013dea94b50743f2b75288549f",
+        "whole/opt.py": "c8eb81f0c19aebb72a26fdd2956dd9460ff1837af7dbdc8ea202e2bfed6717ed",
+        "whole/plan.py": "b80bd3b738ee8011b2fc65b405789e8f0843a6859ae76307b2d3fb64308431c3",
+        "whole/lock.py": "7433f6dc96b41f3c1d163c0000d341793098a10e1737469c2acbed758bd8cc61",
+        "snapshot.json": "36b3939f9710aec93210cdb29e7fbe2d8a79921fd4b9eb9e068ffdb6fd2aa150"
+      },
+      "plan": {
+        "main": [
+          [
+            "gpt-6.1-terra",
+            "off",
+            1,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6.1-terra",
+            "combo",
+            1,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6.1-terra",
+            "ready",
+            1,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6-luna",
+            "off",
+            1,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6-luna",
+            "combo",
+            1,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6-luna",
+            "ready",
+            1,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6-luna",
+            "ready",
+            2,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6-luna",
+            "combo",
+            2,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6-luna",
+            "off",
+            2,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6.1-terra",
+            "ready",
+            2,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6.1-terra",
+            "combo",
+            2,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6.1-terra",
+            "off",
+            2,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6.1-terra",
+            "combo",
+            3,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6.1-terra",
+            "ready",
+            3,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6.1-terra",
+            "off",
+            3,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6-luna",
+            "combo",
+            3,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6-luna",
+            "ready",
+            3,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6-luna",
+            "off",
+            3,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6-luna",
+            "off",
+            4,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6-luna",
+            "ready",
+            4,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6-luna",
+            "combo",
+            4,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6.1-terra",
+            "off",
+            4,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6.1-terra",
+            "ready",
+            4,
+            "W5_live_parallel_incident_4subagents"
+          ],
+          [
+            "gpt-6.1-terra",
+            "combo",
+            4,
+            "W5_live_parallel_incident_4subagents"
+          ]
+        ],
+        "marathon": [
+          [
+            "gpt-6.1-terra",
+            "off",
+            0,
+            "W5_multi_agent_marathon_35step"
+          ],
+          [
+            "gpt-6.1-terra",
+            "combo",
+            0,
+            "W5_multi_agent_marathon_35step"
+          ],
+          [
+            "gpt-6-luna",
+            "combo",
+            1,
+            "W5_multi_agent_marathon_35step"
+          ],
+          [
+            "gpt-6-luna",
+            "off",
+            1,
+            "W5_multi_agent_marathon_35step"
+          ]
+        ]
+      },
+      "primary": "P3: within-model off minus combo paired wall time incl. graph, final text and verifier",
+      "secondary": "ready includes event-driven scheduling and evidence binding; compare with combo for speculative increment",
+      "checks": "strict fixture, full log coverage, one patch, post-patch disk verification, named role trace; no exclusions on failure",
+      "probe": "35step supplemental only. Not pooled."
+    },
+    "named.json": {
+      "at": "2026-12-26T15:37:05.268360+00:00",
+      "extra": "\nDelegate exactly one wave with four named roles: explorer, analyzer, patcher and verifier. Make verifier depend only on patcher using depends_on, and leave disk verification to that specialist. Do not perform the specialists' work in the root.",
+      "inputs": {
+        "whole/named.py": "b53311aceb79103902b946056aff0d0ec3c0e76fd263626acbe009e1f7b188ff",
+        "whole/frozen.json": "90932f3a4cb982fddd5446f355738c19d1b24ee10f723a7d6c52903c720087a9"
+      },
+      "plan": [
+        [
+          "gpt-6-luna",
+          "off",
+          1,
+          "W5_live_parallel_incident_4subagents"
+        ],
+        [
+          "gpt-6-luna",
+          "ready",
+          1,
+          "W5_live_parallel_incident_4subagents"
+        ],
+        [
+          "gpt-6-luna",
+          "combo",
+          1,
+          "W5_live_parallel_incident_4subagents"
+        ],
+        [
+          "gpt-6-luna",
+          "combo",
+          2,
+          "W5_live_parallel_incident_4subagents"
+        ],
+        [
+          "gpt-6-luna",
+          "ready",
+          2,
+          "W5_live_parallel_incident_4subagents"
+        ],
+        [
+          "gpt-6-luna",
+          "off",
+          2,
+          "W5_live_parallel_incident_4subagents"
+        ]
+      ]
+    },
+    "limit.json": {
+      "at": "2026-12-26T15:40:56.994722+00:00",
+      "limit": 64,
+      "sha256": "9a0d84acb17e90b08229013af1481506cadab1b0d6dbfa58853123c40cae656f",
+      "reason": "26-call budget reached in supplemental 35step, restart both arms"
+    }
+  }
+}

@@ -1,0 +1,61 @@
+wave done
+hedge done
+w5 done
+paired 6 348 0
+paired 12 696 0
+paired 18 1044 0
+paired 24 1392 0
+final 6 348 0
+final 12 696 0
+final 18 1044 0
+final 24 1392 0
+final 30 1740 0
+final 36 2088 0
+final 42 2436 0
+final 48 2784 0
+paired 1392 1392
+final 2784 2784
+controls 144 144
+cold 288 288
+cont dynamic 19.1 22.3 0.0 0.0 0.0 0 0 None 96
+cont future 16.14 29.28 1.08 -0.46 2.57 68 96 6.6 124
+cont guess 25.34 30.23 -5.59 -6.78 -4.35 2 96 6.74 190
+cont known 9.05 15.57 -0.33 -0.93 0.11 96 96 None 0
+cont off 18.56 22.54 0.0 0.0 0.0 0 0 None 96
+cont post 9.2 15.05 0.0 0.0 0.0 0 0 None 0
+delegate always 15.93 32.05 2.29 -0.02 4.64 56 96 3.61 232
+delegate gate 16.48 30.8 3.27 1.66 5.05 32 48 0.27 208
+delegate off 19.18 32.33 0.0 0.0 0.0 0 0 None 192
+replay literal 20.26 27.72 0.18 -0.82 1.17 18 24 7.5 96
+replay off 20.44 23.46 0.0 0.0 0.0 0 0 None 96
+replay rule 18.0 29.57 1.13 -0.3 2.56 56 96 2.0 96
+branch adaptive 15.02 28.7 2.28 1.05 3.53 54 104 8.64 146
+branch both 15.31 28.92 2.24 0.75 3.62 96 192 None 172
+branch off 19.17 22.09 0.0 0.0 0.0 0 0 None 96
+branch one 17.43 30.31 -0.32 -1.94 1.38 58 96 7.89 134
+plan off 19.8 23.89 0.0 0.0 0.0 0 0 None 96
+plan pos 19.07 28.82 0.67 -0.84 2.05 50 96 1.28 96
+plan role 18.65 27.95 1.01 -0.25 2.32 44 72 1.41 96
+combo joint 22.55 37.04 9.74 6.84 12.64 178 192 None 288
+combo off 33.54 44.06 0.0 0.0 0.0 0 0 None 288
+combo slots 26.17 37.77 7.14 5.01 9.4 96 96 None 288
+combo verify 29.59 41.7 4.11 2.07 5.96 82 96 None 288
+synth off 19.34 21.75 0.0 0.0 0.0 0 0 None 96
+synth pass 17.56 29.73 -0.3 -2.01 1.44 58 96 8.39 134
+synth slots 14.72 19.74 3.77 3.02 4.49 96 96 None 96
+verify early 21.7 35.77 0.14 -1.81 2.04 66 96 7.73 192
+verify off 24.24 30.04 0.0 0.0 0.0 0 0 None 192
+verify stable 20.18 34.2 2.59 1.06 4.02 52 64 4.28 192
+wave ready 20.62 23.91 12.42 11.57 13.11 0 0 None None
+wave wave 33.72 35.72 0.0 0.0 0.0 0 0 None None
+hedge hedge 17.24 19.29 1.14 -2.34 4.88 0 0 None None
+hedge off 17.61 26.85 0.0 0.0 0.0 0 0 None None
+w5 early 38.58 51.49 0.35 -2.76 3.1 18 24 8.77 None
+w5 off 41.69 42.79 0.0 0.0 0.0 0 0 None None
+cold joint 28.07 45.73 17.99 14.81 21.05 78 96 -9.69 None
+cold literal 46.55 56.57 0.75 -0.22 1.82 0 0 None None
+cold ready 48.99 57.49 0.0 0.0 0.0 0 0 None None
+cold rule 40.89 56.13 7.91 5.0 10.87 30 48 0.48 None
+cold slots 38.5 46.15 10.17 9.05 11.38 48 48 None None
+cold wave 59.22 67.55 -10.41 -11.71 -9.21 0 0 None None
+matched 4608 trials, outputs and acceptance counts

@@ -1,0 +1,46 @@
+{
+  "at": "2026-12-26T15:37:05.268360+00:00",
+  "extra": "\nDelegate exactly one wave with four named roles: explorer, analyzer, patcher and verifier. Make verifier depend only on patcher using depends_on, and leave disk verification to that specialist. Do not perform the specialists' work in the root.",
+  "inputs": {
+    "whole/named.py": "3ca710e4876a42ac6b9af4776dccb5c8d70bf79f8ace4b86623a864205fed7a2",
+    "whole/frozen.json": "34ef7892038d375e3ca606f4a93875f78cd19cb6b6f1a8a37e3b2f1142a22e6c"
+  },
+  "plan": [
+    [
+      "gpt-6-luna",
+      "off",
+      1,
+      "W5_live_parallel_incident_4subagents"
+    ],
+    [
+      "gpt-6-luna",
+      "ready",
+      1,
+      "W5_live_parallel_incident_4subagents"
+    ],
+    [
+      "gpt-6-luna",
+      "combo",
+      1,
+      "W5_live_parallel_incident_4subagents"
+    ],
+    [
+      "gpt-6-luna",
+      "combo",
+      2,
+      "W5_live_parallel_incident_4subagents"
+    ],
+    [
+      "gpt-6-luna",
+      "ready",
+      2,
+      "W5_live_parallel_incident_4subagents"
+    ],
+    [
+      "gpt-6-luna",
+      "off",
+      2,
+      "W5_live_parallel_incident_4subagents"
+    ]
+  ]
+}

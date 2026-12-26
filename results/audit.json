@@ -1,0 +1,122 @@
+{
+  "snapshot": 45,
+  "counts": {
+    "first": 1080,
+    "cal": 1440,
+    "retest": 1392,
+    "paired": 1392,
+    "final": 2784,
+    "controls": 144,
+    "cold": 288,
+    "pilot": 1,
+    "check": 4,
+    "live": 16,
+    "fpilot": 4,
+    "future": 32,
+    "wpilot": 3,
+    "w5live": 18,
+    "attribution": 18,
+    "ablation": 18
+  },
+  "unique_responses": 223,
+  "total": {
+    "calls": 223,
+    "input": 11080,
+    "output": 1952,
+    "read": 0,
+    "write": 0,
+    "usd": 0.0132341
+  },
+  "stages": {
+    "ablation": {
+      "calls": 30,
+      "input": 1548,
+      "output": 282,
+      "read": 0,
+      "write": 0,
+      "usd": 0.001932
+    },
+    "attribution": {
+      "calls": 32,
+      "input": 1636,
+      "output": 302,
+      "read": 0,
+      "write": 0,
+      "usd": 0.0019508
+    },
+    "check": {
+      "calls": 9,
+      "input": 353,
+      "output": 45,
+      "read": 0,
+      "write": 0,
+      "usd": 0.000299
+    },
+    "fpilot": {
+      "calls": 8,
+      "input": 440,
+      "output": 81,
+      "read": 0,
+      "write": 0,
+      "usd": 0.0006218
+    },
+    "future": {
+      "calls": 63,
+      "input": 3447,
+      "output": 633,
+      "read": 0,
+      "write": 0,
+      "usd": 0.0048264
+    },
+    "live": {
+      "calls": 34,
+      "input": 1338,
+      "output": 170,
+      "read": 0,
+      "write": 0,
+      "usd": 0.0011836
+    },
+    "pilot": {
+      "calls": 2,
+      "input": 79,
+      "output": 10,
+      "read": 0,
+      "write": 0,
+      "usd": 7.32e-05
+    },
+    "w5live": {
+      "calls": 38,
+      "input": 1894,
+      "output": 362,
+      "read": 0,
+      "write": 0,
+      "usd": 0.0020066
+    },
+    "wpilot": {
+      "calls": 7,
+      "input": 345,
+      "output": 67,
+      "read": 0,
+      "write": 0,
+      "usd": 0.0003407
+    }
+  },
+  "models": {
+    "gpt-6-luna": {
+      "calls": 110,
+      "input": 4451,
+      "output": 800,
+      "read": 0,
+      "write": 0,
+      "usd": 0.0008451
+    },
+    "gpt-6.1-terra": {
+      "calls": 113,
+      "input": 6629,
+      "output": 1152,
+      "read": 0,
+      "write": 0,
+      "usd": 0.012389
+    }
+  }
+}

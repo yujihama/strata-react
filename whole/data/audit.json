@@ -1,0 +1,13 @@
+{
+  "trials": 39,
+  "unique_calls": 548,
+  "strict": 34,
+  "covered": 34,
+  "four": 29,
+  "evidence": 24,
+  "input": 2126975,
+  "output": 61703,
+  "cache_read": 1871706,
+  "cache_write": 253625,
+  "usd": 0.372692975
+}

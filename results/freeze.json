@@ -1,0 +1,17 @@
+{
+  "original_at": "2026-12-26T14:54:11.876207+00:00",
+  "inputs": {
+    "lab/bench.py": "eecc91490a33b1edd5ba6925c8521d5a767b1a8167023463b60861381bfc529d",
+    "lab/cold.py": "2f6174d6e876781d62c202cbedacfcecb07541ff3a2cb1ddd7cdeedff07333dc",
+    "lab/continuation.py": "6f1f46d03a106b61003d71543be0d6835df0c185a8bbd3c4b8e498d909a984bd",
+    "lab/controls.py": "0fee4011fb7d4850c917a5944c0671366d4f42f3cdbc272300d3aff585cd3323",
+    "lab/core.py": "2e5e10aafd27a89ff4c2c5cb2dc2e80335c2829f0b97ab12cfc3e03d9abca820",
+    "lab/data.py": "77d8566b87e2fe373c43160866a072b0737a03e608e40de81850e4f33a3eb193",
+    "lab/live.py": "31c6010fd4697914b2c7f270a6c9dbc9df093fdb2ffc84a87ebd49b11682f39e",
+    "lab/test_safety.py": "c1a911fc847cb2eb0617ff6194e2561453c0ae2bb625a8b9b630c98f0aed7d39",
+    "lab/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "snapshot.json": "e3d0f1b79657a44c15659438ffcc14ed2354a38f2fe0dff5c5f093272de80db8",
+    "results/policy.json": "ab72450bc6f661b650d1af5caaef53d5222f0ee843d29ee798315b814134ac66",
+    "results/history.json": "0a1b5b92a0d1477bc48d8248d2eeb832e7974fcd796e4f8d7833ff9b4907b0e3"
+  }
+}

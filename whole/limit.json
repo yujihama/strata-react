@@ -1,0 +1,6 @@
+{
+  "at": "2026-12-26T15:40:56.994722+00:00",
+  "limit": 64,
+  "sha256": "511c9f244b271c74746e15afd6f513ffccfd36b1ab976b3212e178264240c58b",
+  "reason": "26-call budget reached in supplemental 35step, restart both arms"
+}
