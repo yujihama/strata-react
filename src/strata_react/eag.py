@@ -25,6 +25,8 @@ from strata_react.handles import (
     _count_items,
     _detect_kind,
     _extract_dotted_path_strict,
+    _extract_target_paths,
+    _is_mutating_op,
     _normalize_preview,
     _parse_json_or_jsonl,
     _summarize_schema,
@@ -355,6 +357,7 @@ class EAGExecutor:
         on_tx_begin: Callable[[EAGPlan], Any] | None = None,
         on_tx_commit: Callable[[EAGPlan, EAGExecutionReport], Any] | None = None,
         on_tx_rollback: Callable[[EAGPlan, dict[str, Any]], Any] | None = None,
+        deduplicate_identical_mutations: bool = False,
     ) -> None:
         self._handle_store = handle_store
         self._dp_op_names: set[str] = set()
@@ -382,6 +385,24 @@ class EAGExecutor:
         self._on_tx_begin = on_tx_begin
         self._on_tx_commit = on_tx_commit
         self._on_tx_rollback = on_tx_rollback
+        self._deduplicate_identical_mutations = bool(deduplicate_identical_mutations)
+        self._mutation_history: dict[tuple[str, str], dict[str, Any]] = {}
+        self._mutation_by_path: dict[str, set[tuple[str, str]]] = defaultdict(set)
+
+    def reset_mutation_history(self) -> None:
+        """Clear cached successful mutation signatures used by idempotent dedup."""
+        self._mutation_history.clear()
+        self._mutation_by_path.clear()
+
+    def _mutation_target_keys(self, resolved_op: str, kwargs: dict[str, Any]) -> list[str]:
+        paths = _extract_target_paths(kwargs)
+        return paths if paths else [f"__op__:{resolved_op}"]
+
+    def _mutation_sig(self, resolved_op: str, kwargs: dict[str, Any]) -> tuple[str, str]:
+        return (
+            resolved_op,
+            json.dumps(kwargs, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str),
+        )
 
     @property
     def inline_threshold_bytes(self) -> int:
@@ -624,11 +645,23 @@ class EAGExecutor:
         completed_raw: dict[str, Any] = {}
         node_durations: dict[str, float] = {}
         node_diags: dict[str, list[str]] = defaultdict(list)
+        idempotent_noops: dict[str, dict[str, Any]] = {}
+        wave_mut_keys_added: list[tuple[tuple[str, str], list[str]]] = []
         skipped_set: set[str] = set()
         failed_set: set[str] = set()
         won_groups: set[str] = set()
         tripped_guard: dict[str, Any] | None = None
         aborted_all = False
+
+        # Snapshot pre-wave mutation history so abort_all / exceptions restore cleanly.
+        mut_hist_snapshot = (
+            dict(self._mutation_history) if self._deduplicate_identical_mutations else None
+        )
+        mut_path_snapshot = (
+            {k: set(v) for k, v in self._mutation_by_path.items()}
+            if self._deduplicate_identical_mutations
+            else None
+        )
 
         tx_active = False
         tx_settled = False
@@ -645,11 +678,33 @@ class EAGExecutor:
                     if inspect.isawaitable(bres):
                         await bres
 
-        running: dict[str, asyncio.Task[tuple[str, Any, float, list[str]]]] = {}
+        running: dict[str, asyncio.Task[tuple[str, Any, float, list[str], bool, dict[str, Any], str]]] = {}
         pending: set[str] = set(nodes.keys())
 
-        async def _run_node(nid: str, kwargs: dict[str, Any]) -> tuple[str, Any, float, list[str]]:
+        async def _run_node(
+            nid: str, kwargs: dict[str, Any]
+        ) -> tuple[str, Any, float, list[str], bool, dict[str, Any], str]:
             t0 = time.perf_counter()
+            resolved_op = self._resolve_op_name(nodes[nid].op)
+            if self._deduplicate_identical_mutations and _is_mutating_op(resolved_op):
+                sig = self._mutation_sig(resolved_op, kwargs)
+                cached = self._mutation_history.get(sig)
+                if cached is not None:
+                    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                    return (
+                        nid,
+                        cached["raw"],
+                        elapsed_ms,
+                        [
+                            clamp_utf8_bytes(
+                                f"[IDEMPOTENT_NOOP] skipped duplicate {resolved_op} (prior ${cached['digest'].handle_id})",
+                                MAX_DIAG_BYTES,
+                            )
+                        ],
+                        True,
+                        kwargs,
+                        resolved_op,
+                    )
             sink: list[str] = []
             tok = _ACTIVE_DIAG_SINK.set(sink)
             try:
@@ -657,7 +712,7 @@ class EAGExecutor:
             finally:
                 _ACTIVE_DIAG_SINK.reset(tok)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            return nid, raw, elapsed_ms, sink
+            return nid, raw, elapsed_ms, sink, False, kwargs, resolved_op
 
         def _mark_skipped(target_ids: set[str]) -> None:
             for tid in target_ids:
@@ -805,10 +860,19 @@ class EAGExecutor:
                         _mark_skipped(self._transitive_dependents(nid, dependents))
                         continue
 
-                    _done_nid, raw, elapsed_ms, sink = task.result()
+                    _done_nid, raw, elapsed_ms, sink, was_noop, node_kwargs, resolved_op = task.result()
                     if sink:
                         node_diags[nid].extend(clamp_utf8_bytes(s, MAX_DIAG_BYTES) for s in sink)
-                    digest = _store_result(nid, raw)
+                    if was_noop:
+                        sig = self._mutation_sig(resolved_op, node_kwargs)
+                        digest = self._mutation_history[sig]["digest"]
+                        idempotent_noops[nid] = {
+                            "op": resolved_op,
+                            "handle_id": digest.handle_id,
+                            "reason": "duplicate_identical_mutation",
+                        }
+                    else:
+                        digest = _store_result(nid, raw)
 
                     # Evaluate guards
                     failed_guard: EpistemicGuard | None = None
@@ -857,6 +921,36 @@ class EAGExecutor:
                     completed_raw[nid] = raw
                     node_durations[nid] = elapsed_ms
 
+                    if resolved_op not in self._dp_op_names and not was_noop:
+                        is_err_out = digest.kind == "error" or looks_like_error(raw)
+                        if hasattr(self._handle_store, "record_provenance"):
+                            self._handle_store.record_provenance(
+                                resolved_op,
+                                node_kwargs,
+                                digest.handle_id,
+                                digest.sha256,
+                                digest.byte_size,
+                                status="error" if is_err_out else "ok",
+                            )
+                        if (
+                            self._deduplicate_identical_mutations
+                            and _is_mutating_op(resolved_op)
+                            and not is_err_out
+                        ):
+                            t_paths = self._mutation_target_keys(resolved_op, node_kwargs)
+                            for tp in t_paths:
+                                for old_sig in list(self._mutation_by_path.pop(tp, ())):
+                                    self._mutation_history.pop(old_sig, None)
+                            sig = self._mutation_sig(resolved_op, node_kwargs)
+                            self._mutation_history[sig] = {
+                                "raw": raw,
+                                "digest": digest,
+                                "paths": tuple(t_paths),
+                            }
+                            for tp in t_paths:
+                                self._mutation_by_path[tp].add(sig)
+                            wave_mut_keys_added.append((sig, t_paths))
+
                     if grp is not None:
                         won_groups.add(grp)
                         losers = {m for m in group_members[grp] if m != nid}
@@ -869,6 +963,9 @@ class EAGExecutor:
                 if aborted_all:
                     break
         except BaseException as exc:
+            if mut_hist_snapshot is not None and mut_path_snapshot is not None:
+                self._mutation_history = mut_hist_snapshot
+                self._mutation_by_path = defaultdict(set, mut_path_snapshot)
             if tx_active and not tx_settled:
                 info = {"node_id": "wave", "guard": "exception", "on_fail": "abort_all", "reason": f"{type(exc).__name__}: {exc}"}
                 if self._on_tx_rollback is not None:
@@ -1018,6 +1115,7 @@ class EAGExecutor:
         )
         object.__setattr__(report, "_inlined_payloads", inlined_payloads)
         object.__setattr__(report, "_zero_result_hints", zero_result_hints)
+        object.__setattr__(report, "_idempotent_noops", idempotent_noops)
 
         tx_status = "disabled"
         if tx_active and not tx_settled:
@@ -1025,6 +1123,9 @@ class EAGExecutor:
                 tripped_guard is not None and tripped_guard.get("on_fail") == "abort_all"
             )
             if should_rollback:
+                if mut_hist_snapshot is not None and mut_path_snapshot is not None:
+                    self._mutation_history = mut_hist_snapshot
+                    self._mutation_by_path = defaultdict(set, mut_path_snapshot)
                 if self._on_tx_rollback is not None:
                     rb_res = self._on_tx_rollback(plan, tripped_guard or {})
                     if inspect.isawaitable(rb_res):
@@ -1048,10 +1149,20 @@ class EAGExecutor:
                         ov_cm = cm_fn()
                         if inspect.isawaitable(ov_cm):
                             ov_cm = await ov_cm
-                        if hasattr(ov_cm, "committed") and not getattr(ov_cm, "committed"):
-                            tx_status = "commit_failed"
-                        elif isinstance(ov_cm, dict) and ov_cm.get("committed") is False:
-                            tx_status = "commit_failed"
+                        if hasattr(ov_cm, "ok") or hasattr(ov_cm, "committed"):
+                            if not bool(getattr(ov_cm, "ok", getattr(ov_cm, "committed", True))):
+                                tx_status = "commit_failed"
+                        elif isinstance(ov_cm, dict):
+                            if ov_cm.get("ok") is False or ov_cm.get("committed") is False:
+                                tx_status = "commit_failed"
             tx_settled = True
+        elif (
+            tripped_guard is not None
+            and tripped_guard.get("on_fail") == "abort_all"
+            and mut_hist_snapshot is not None
+            and mut_path_snapshot is not None
+        ):
+            self._mutation_history = mut_hist_snapshot
+            self._mutation_by_path = defaultdict(set, mut_path_snapshot)
         object.__setattr__(report, "_tx_status", tx_status)
         return report

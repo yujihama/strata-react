@@ -36,12 +36,10 @@ DEFAULT_KERNEL_CONSTITUTION = (
     '{"node_id":"n1","op":"<domain_tool_or_dp_op>","args":{...},'
     '"depends_on":[],"guards":[{"kind":"non_empty|not_error|contains|'
     'json_has_keys|min_items|max_items","params":{...},"on_fail":"abort_branch"}]}.\n'
-    '2. Pass-by-reference: pass "$n1" (same-wave upstream output) or "$h1" '
-    "(persisted handle from prior turns) as an arg value, e.g. "
+    '2. Pass-by-reference: "$n1" (same wave) or "$h1" (prior turn) as an arg, e.g. '
     '{"node_id":"n2","op":"dp.filter_lines","args":{"source":"$n1","pattern":"ERROR"}}, '
-    "to process bulk data in memory with 0 context tokens. Batch multiple independent "
-    "reads/greps/tool ops and pipelined steps into ONE multi-node `execute_eag` wave.\n"
-    "3. Built-in zero-token `dp.*` ops:\n"
+    "for 0-token in-memory processing. Batch independent ops/pipelines into ONE multi-node `execute_eag` wave.\n"
+    "3. Zero-token `dp.*` ops:\n"
     "- dp.filter_lines(source, pattern, regex=False, ignore_case=True, invert=False, limit=500)\n"
     "- dp.slice(source, start=0, end=None, step=1)\n"
     '- dp.json_select(source, path="", keys=None, where=None)\n'
@@ -50,22 +48,19 @@ DEFAULT_KERNEL_CONSTITUTION = (
     '- dp.join(left, right, on=None, how="inner", right_on=None)\n'
     "- dp.diff(left, right, context_lines=2)\n"
     "  v2: aggregate(+min|max|mean|median|p95|p99|stats,group_by,where); "
-    "dp.top_k/sort_by; AST dp.compute(expr,vars); dp.render_template(template,vars); "
-    'dotted "$n1.field" refs (e.g. group_by->compute).\n'
-    '4. Terminal node outputs <= 2KB are auto-shown in full as `[inline]`; do NOT call '
-    "`inspect_handle` on handles already marked `[inline]`. Use "
+    "dp.top_k/sort_by; dp.compute(expr,vars); dp.render_template(template,vars); "
+    'dotted "$n1.field" refs; chain group_by->compute in ONE wave.\n'
+    '4. Outputs <= 2KB show in full as `[inline]` (skip `inspect_handle`). Use '
     '`inspect_handle(handle_id, query="", start=0, limit=30)` only for non-inlined handles '
-    "(including `$h_tool_catalog` for full domain tool schemas). Check `[DIAGNOSTIC]` "
-    "warnings before reporting 0/empty counts, and check `offset`/`limit` on large files.\n"
-    "5. `delegate_wave` task schema: "
+    "(`$h_tool_catalog` holds full schemas). Check `[DIAGNOSTIC]` before reporting 0, "
+    "and `offset`/`limit` on large files.\n"
+    "5. `delegate_wave`: "
     '{"task_id":"t1","role":"explorer|analyzer|patcher|verifier",'
     '"objective":"...","input_handles":["$h1"],"depends_on":[],"max_turns":3}. '
-    'Use optional "depends_on":["t1"] to pipeline dependent subagents (e.g. verifier '
-    "after patcher) inside ONE `delegate_wave` call.\n"
-    "6. Record `goal_note` and `completed_subgoal` directly on `execute_eag` calls; "
-    "never waste turns on standalone todo updates.\n"
-    "7. Keep `fold_epoch_on_success=False` unless an investigation phase is fully verified "
-    "and ready to compact into append-only Tier 1. Never rewrite earlier context."
+    'Use "depends_on":["t1"] to pipeline subagents in ONE call.\n'
+    "6. Pass `goal_note`/`completed_subgoal` on `execute_eag`; skip standalone todo turns. "
+    "Emit raw ungrouped numerals (e.g. 76760 beside $76,760).\n"
+    "7. Keep `fold_epoch_on_success=False` unless a phase is verified for Tier 1. Never rewrite prior context."
 )
 
 
@@ -560,8 +555,9 @@ def _is_valid_scalar_value(val: str) -> bool:
 
 def _parse_scalars_from_text(txt: str) -> list[tuple[str, str]]:
     pairs: list[tuple[str, str]] = []
-    for verdict in _PASS_FAIL_RE.findall(txt):
-        pairs.append(("TEST", verdict))
+    for m in re.finditer(r"\b(TEST_STATUS|VERIFY)=(PASS|FAIL)\b", txt):
+        key_raw, verdict = m.group(1), m.group(2)
+        pairs.append(("verify" if key_raw == "VERIFY" else "TEST", verdict))
     for k, v in _SCALAR_KV_RE.findall(txt):
         kl = k.lower()
         if kl in _SCALAR_STOP_KEYS or kl in {"wall_ms", "crit_ms"}:
@@ -847,6 +843,61 @@ def build_structured_checkpoint(
     )
 
 
+def is_post_verify_pass_clean(messages: Sequence[BaseMessage]) -> bool:
+    """Return True iff the latest verification/test passed with no subsequent edit, FAIL, or drift."""
+    verified_clean = False
+    verify_call_ids: set[str] = set()
+    for msg in messages:
+        if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None):
+            for tc in msg.tool_calls:
+                name = str(tc.get("name") or "").lower()
+                tc_id = str(tc.get("id") or "")
+                if (
+                    name in _EDIT_OP_NAMES
+                    or "edit" in name
+                    or "write" in name
+                    or "patch" in name
+                ):
+                    verified_clean = False
+                elif any(
+                    sub in name
+                    for sub in ("test", "verify", "check", "pytest", "unittest", "submit", "validate")
+                ):
+                    if tc_id:
+                        verify_call_ids.add(tc_id)
+        elif isinstance(msg, ToolMessage):
+            txt = _extract_plain_text(msg.content)
+            low = txt.lower()
+            has_fail = any(
+                tok in low
+                for tok in (
+                    "test_status=fail",
+                    "verify=fail",
+                    "assertionerror",
+                    "traceback (most recent call last)",
+                    "410 gone",
+                    "schema_drift",
+                )
+            ) or low.lstrip().startswith(("error:", "[error]", "fail"))
+            if has_fail:
+                verified_clean = False
+                continue
+            tname = str(getattr(msg, "name", "") or "").lower()
+            tid = str(getattr(msg, "tool_call_id", "") or "")
+            is_verify_msg = (
+                bool(tid and tid in verify_call_ids)
+                or any(sub in tname for sub in ("test", "verify", "pytest", "unittest", "validate"))
+                or "test_status=pass" in low
+                or "verify=pass" in low
+            )
+            if is_verify_msg and any(
+                tok in low
+                for tok in ("test_status=pass", "verify=pass", "\nok\n", "ok (", "passed")
+            ):
+                verified_clean = True
+    return verified_clean
+
+
 class StratifiedContextManager:
     """Radix-invariant 4-band context manager with append-only Epoch Folding."""
 
@@ -876,6 +927,7 @@ class StratifiedContextManager:
         max_turns: int = 30,
         provider_or_model: str | None = None,
         breakpoint_pinned_tier1: bool = True,
+        suppress_fold_on_verify_pass: bool = False,
         handle_store: Any | None = None,
         _tier0_override: str | None = None,
         _pinned_task_message: HumanMessage | None = None,
@@ -914,6 +966,7 @@ class StratifiedContextManager:
         self.max_turns = max(1, int(max_turns))
         self.provider_or_model = provider_or_model
         self.breakpoint_pinned_tier1 = bool(breakpoint_pinned_tier1)
+        self.suppress_fold_on_verify_pass = bool(suppress_fold_on_verify_pass)
         self.handle_store = handle_store
         self._total_ai_turns: int = 0
         self._carry_ids: list[str] = []
@@ -1216,6 +1269,8 @@ class StratifiedContextManager:
             return False
         if self.keep_tail_on_auto_fold and not _split_tail_group(self._tier2_messages)[0]:
             return False
+        if self.suppress_fold_on_verify_pass and is_post_verify_pass_clean(self._tier2_messages):
+            return False
         if self.fold_account_for_tail_shift:
             if self.enable_adaptive_horizon:
                 from strata_react.physics import (
@@ -1434,6 +1489,7 @@ class StratifiedContextManager:
             max_turns=self.max_turns,
             provider_or_model=self.provider_or_model,
             breakpoint_pinned_tier1=self.breakpoint_pinned_tier1,
+            suppress_fold_on_verify_pass=self.suppress_fold_on_verify_pass,
             handle_store=self.handle_store,
             _tier0_override=self._tier0_text,
             _pinned_task_message=self._pinned_task_message if share_tier1 else None,
@@ -1463,5 +1519,6 @@ __all__ = [
     "extract_handle_schemas",
     "extract_inline_scalars",
     "extract_pinned_ids",
+    "is_post_verify_pass_clean",
     "strip_bound_reasoning_blocks",
 ]

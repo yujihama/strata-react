@@ -89,7 +89,7 @@ class _ScriptedModel(BaseChatModel):
 
 
 def test_version_exports_and_kernel_abi_invariance() -> None:
-    assert __version__ == "0.5.0"
+    assert __version__ == "0.5.1"
     for sym in (
         TransactionalOverlayBackend,
         CommitLedger,
@@ -173,7 +173,7 @@ def test_e2e_abort_all_multi_file_rollback_and_clean_commit(tmp_path: Path) -> N
         return AIMessage(content="DONE")
 
     graph = create_strata_agent(model=_ScriptedModel(_root), backend=fs)
-    assert graph.strata_version == "0.5.0"
+    assert graph.strata_version == "0.5.1"
     assert isinstance(graph.strata_commit_ledger, CommitLedger)
     assert graph.strata_ablation_flags["enable_transactions"] is True
     assert graph.strata_ablation_flags["enable_continuous_dag"] is True

@@ -17,6 +17,7 @@ import json
 import math
 import operator
 import re
+import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
@@ -838,6 +839,114 @@ def _safe_round(number: Any, ndigits: int | None = None) -> Any:
     return round(number, ndigits)
 
 
+_MUTATION_OP_RE = re.compile(
+    r"(?:^|\.|_)(?:write|edit|patch|update|create|delete|remove|apply|save|remediate)(?:$|_)",
+    re.IGNORECASE,
+)
+_VERIFY_OP_RE = re.compile(
+    r"(?:^|\.|_)(?:verify|test|unittest|pytest|check|validate|lint|assert)(?:$|_)",
+    re.IGNORECASE,
+)
+_PATH_ARG_KEYS = ("file_path", "path", "rel_path", "shard_id", "shard_name", "target_path", "filename")
+_SHARD_TOKEN_RE = re.compile(r"\b(?:ops_)?shard_[A-Za-z0-9_-]+\.(?:log|jsonl|json|txt)\b")
+
+
+def _is_mutating_op(op: str) -> bool:
+    name = op.strip().lower()
+    if name.startswith("dp."):
+        return False
+    if name in {"write", "write_file", "edit", "edit_file", "delete", "delete_file"}:
+        return True
+    if name.startswith("patch_"):
+        return True
+    return bool(_MUTATION_OP_RE.search(name))
+
+
+def _is_verification_op(op: str) -> bool:
+    name = op.strip().lower()
+    if name.startswith("dp."):
+        return False
+    return bool(_VERIFY_OP_RE.search(name))
+
+
+def _normalize_provenance_path(raw: str) -> str:
+    cleaned = raw.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    cleaned = cleaned.lstrip("/")
+    return cleaned
+
+
+def _extract_target_paths(args: Mapping[str, Any] | None) -> list[str]:
+    if not args:
+        return []
+    paths: list[str] = []
+    for key in _PATH_ARG_KEYS:
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            norm = _normalize_provenance_path(val)
+            if norm and norm not in paths:
+                paths.append(norm)
+    if not paths:
+        for val in args.values():
+            if isinstance(val, str):
+                for m in _SHARD_TOKEN_RE.findall(val):
+                    norm = _normalize_provenance_path(m)
+                    if norm and norm not in paths:
+                        paths.append(norm)
+    return paths
+
+
+def _safe_weighted_sum(values_map: Any, weights_map: Any) -> int | float:
+    """Compute ``sum(values_map[k] * weights_map[k])`` over matching mapping keys."""
+    if not isinstance(values_map, Mapping) or not isinstance(weights_map, Mapping):
+        raise ValueError("weighted_sum() requires two mappings")
+    if len(values_map) > MAX_SUM_ITEMS or len(weights_map) > MAX_SUM_ITEMS:
+        raise ValueError(f"weighted_sum() mapping exceeds limit of {MAX_SUM_ITEMS}")
+    total = 0.0
+    all_int = True
+    for k, val in values_map.items():
+        if k not in weights_map:
+            continue
+        w = weights_map[k]
+        if val is None or w is None:
+            continue
+        if not (_is_real_number(val) and _is_real_number(w)):
+            raise ValueError(
+                f"weighted_sum() requires numeric values for key {k!r}, "
+                f"got {type(val).__name__} and {type(w).__name__}"
+            )
+        if isinstance(val, float) or isinstance(w, float):
+            all_int = False
+        total += float(val) * float(w)
+    if not math.isfinite(total):
+        raise ValueError("Non-finite float result in weighted_sum()")
+    return int(round(total)) if (all_int or abs(total - round(total)) < 1e-9) else round(total, 6)
+
+
+def _safe_dot(seq_a: Any, seq_b: Any) -> int | float:
+    """Compute element-wise dot product of two equal-length numeric lists/tuples."""
+    if not isinstance(seq_a, (list, tuple)) or not isinstance(seq_b, (list, tuple)):
+        raise ValueError("dot() requires two lists or tuples")
+    if len(seq_a) != len(seq_b):
+        raise ValueError(f"dot() length mismatch: {len(seq_a)} != {len(seq_b)}")
+    if len(seq_a) > MAX_SUM_ITEMS:
+        raise ValueError(f"dot() input exceeds limit of {MAX_SUM_ITEMS}")
+    total = 0.0
+    all_int = True
+    for a, b in zip(seq_a, seq_b):
+        if not (_is_real_number(a) and _is_real_number(b)):
+            raise ValueError(
+                f"dot() requires numeric elements, got {type(a).__name__} and {type(b).__name__}"
+            )
+        if isinstance(a, float) or isinstance(b, float):
+            all_int = False
+        total += float(a) * float(b)
+    if not math.isfinite(total):
+        raise ValueError("Non-finite float result in dot()")
+    return int(round(total)) if (all_int or abs(total - round(total)) < 1e-9) else round(total, 6)
+
+
 _SAFE_FUNCS: dict[str, Callable[..., Any]] = {
     "abs": abs,
     "round": _safe_round,
@@ -849,6 +958,8 @@ _SAFE_FUNCS: dict[str, Callable[..., Any]] = {
     "float": float,
     "floor": math.floor,
     "ceil": math.ceil,
+    "weighted_sum": _safe_weighted_sum,
+    "dot": _safe_dot,
 }
 
 
@@ -1096,6 +1207,57 @@ class HandleStore:
         self._unique_bytes_stored: int = 0
         self._total_bytes_ingested: int = 0
         self._last_op_diagnostics: list[str] = []
+        self._provenance: list[dict[str, Any]] = []
+        self._provenance_seq: int = 0
+
+    def record_provenance(
+        self,
+        op: str,
+        args: Mapping[str, Any] | None,
+        handle_id: str,
+        sha256: str,
+        byte_size: int,
+        *,
+        is_mutation: bool | None = None,
+        is_verification: bool | None = None,
+        status: str = "ok",
+    ) -> dict[str, Any]:
+        """Record an artifact read/write/verify provenance ledger entry."""
+        self._provenance_seq += 1
+        entry = {
+            "seq": self._provenance_seq,
+            "timestamp": time.time(),
+            "op": str(op),
+            "paths": _extract_target_paths(args),
+            "handle_id": normalize_handle_id(str(handle_id)),
+            "sha256": str(sha256),
+            "byte_size": int(byte_size),
+            "is_mutation": _is_mutating_op(str(op)) if is_mutation is None else bool(is_mutation),
+            "is_verification": (
+                _is_verification_op(str(op)) if is_verification is None else bool(is_verification)
+            ),
+            "status": str(status),
+        }
+        self._provenance.append(entry)
+        return dict(entry)
+
+    @property
+    def provenance_entries(self) -> tuple[dict[str, Any], ...]:
+        """Immutable snapshot of recorded artifact provenance ledger entries."""
+        return tuple(dict(e) for e in self._provenance)
+
+    def verified_paths_read(self) -> list[str]:
+        """Return unique normalized artifact paths read cleanly (non-mutation, ok status)."""
+        seen: set[str] = set()
+        ordered: list[str] = []
+        for entry in self._provenance:
+            if entry.get("status") != "ok" or entry.get("is_mutation"):
+                continue
+            for p in entry.get("paths") or ():
+                if p not in seen:
+                    seen.add(p)
+                    ordered.append(p)
+        return ordered
 
     def pop_last_diagnostics(self) -> list[str]:
         """Return and clear bounded ``<200B`` fuzzy diagnostics from recent ``dp.*`` calls."""
@@ -1131,6 +1293,9 @@ class HandleStore:
         self._counter = 0
         self._unique_bytes_stored = 0
         self._total_bytes_ingested = 0
+        self._last_op_diagnostics.clear()
+        self._provenance.clear()
+        self._provenance_seq = 0
 
     def _register_label_alias(self, label: str, handle_id: str) -> None:
         if not label:
@@ -1820,6 +1985,8 @@ class HandleStore:
                 rendered_val = json.dumps(val, ensure_ascii=False, separators=(",", ":"), default=str)
             elif isinstance(val, bool):
                 rendered_val = "true" if val else "false"
+            elif isinstance(val, float) and math.isfinite(val) and val.is_integer():
+                rendered_val = str(int(val))
             else:
                 rendered_val = str(val)
 

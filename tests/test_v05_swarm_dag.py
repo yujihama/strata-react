@@ -409,3 +409,194 @@ def test_cycle_through_hedge_group_rejected():
             await pool.run_wave(tasks)
 
     asyncio.run(_run())
+
+
+def test_cow_cascade_luna_to_sol_escalation_and_commit_conflict():
+    async def _run():
+        class _FakeOverlay:
+            def __init__(self, label: str, fail_commit: bool = False):
+                self.label = label
+                self.fail_commit = fail_commit
+                self.committed = 0
+                self.rolled_back = 0
+
+            def commit(self):
+                if self.fail_commit:
+                    return {"ok": False, "error": "sha_conflict"}
+                self.committed += 1
+                return {"ok": True}
+
+            def rollback(self):
+                self.rolled_back += 1
+
+        ovs: dict[str, _FakeOverlay] = {}
+
+        def factory(label: str):
+            ov = _FakeOverlay(label, fail_commit=(label == "conflict_task"))
+            ovs[label] = ov
+            return ov
+
+        def handler(msgs, cfg, model_name):
+            tid = cfg["strata_agent_id"]
+            assert cfg["strata_served_model_name"] == model_name
+            if tid == "fail_patch" and model_name == "gpt-6-luna":
+                return AIMessage(content='{"status":"partial","digest":"luna_incomplete","confidence":0.4}')
+            if tid == "fail_patch" and model_name == "gpt-6.2-sol":
+                assert cfg.get("strata_escalated_retry") is True
+                return AIMessage(content='{"status":"ok","digest":"sol_fixed","confidence":0.97}')
+            if tid == "conflict_task" and model_name == "gpt-6-luna":
+                return AIMessage(content='{"status":"ok","digest":"luna_stale","confidence":0.9}')
+            if tid == "conflict_task" and model_name == "gpt-6.2-sol":
+                return AIMessage(content='{"status":"ok","digest":"sol_rebased","confidence":0.98}')
+            return AIMessage(content=json.dumps({"status": "ok", "digest": f"{model_name}:{tid}", "confidence": 0.92}))
+
+        luna = _FakeAsyncModel("gpt-6-luna", handler)
+        sol = _FakeAsyncModel("gpt-6.2-sol", handler)
+        wire_recs: list[dict[str, Any]] = []
+        a, s, c, e = _build_env()
+        pool = PrefixCoherentSubagentPool(
+            sol,
+            a,
+            s,
+            c,
+            e,
+            role_models={"patcher": luna, "explorer": luna},
+            cascade_strong_model=sol,
+            cascade_strong_model_name="gpt-6.2-sol",
+            cascade_cost_ratio_min=5.0,
+            overlay_factory=factory,
+            prompt_cache_key_prefix="v051_cas",
+        )
+        tasks = parse_subagent_tasks([
+            {"task_id": "fail_patch", "role": "patcher", "objective": "Fix retry bug"},
+            {"task_id": "conflict_task", "role": "patcher", "objective": "Apply rebase fix"},
+            {"task_id": "ok_exp", "role": "explorer", "objective": "Quick check"},
+        ])
+        envs, met = await pool.run_wave_with_metrics(tasks, wire_recorder=wire_recs.append)
+        by_id = {ev.task_id: ev for ev in envs}
+
+        assert by_id["fail_patch"].status == "ok" and by_id["fail_patch"].digest == "sol_fixed"
+        assert by_id["conflict_task"].status == "ok" and by_id["conflict_task"].digest == "sol_rebased"
+        assert by_id["ok_exp"].status == "ok" and "gpt-6-luna" in by_id["ok_exp"].digest
+        assert set(met.escalated_task_ids) == {"fail_patch", "conflict_task"}
+
+        # Cheap overlays rolled back; fresh strong overlays committed.
+        assert ovs["fail_patch"].committed == 0 and ovs["fail_patch"].rolled_back == 1
+        assert ovs["fail_patch:strong"].committed == 1 and ovs["fail_patch:strong"].rolled_back == 0
+        assert ovs["conflict_task"].committed == 0 and ovs["conflict_task"].rolled_back == 1
+        assert ovs["conflict_task:strong"].committed == 1 and ovs["conflict_task:strong"].rolled_back == 0
+        assert ovs["ok_exp"].committed == 1 and ovs["ok_exp"].rolled_back == 0
+
+        # Per-call served model name & per-pool prefix coherence verified!
+        assert all(x["cfg"]["strata_served_model_name"] == "gpt-6-luna" for x in luna._calls)
+        assert all(x["cfg"]["strata_served_model_name"] == "gpt-6.2-sol" for x in sol._calls)
+        assert all(x["cfg"]["strata_prompt_cache_key"] == "v051_cas_gpt-6-luna" for x in luna._calls)
+        assert all(x["cfg"]["strata_prompt_cache_key"] == "v051_cas_gpt-6.2-sol" for x in sol._calls)
+        assert verify_pool_prefix_coherence(wire_recs)["all_pools_coherent"] is True
+
+    asyncio.run(_run())
+
+
+def test_cow_cascade_auto_disabled_below_5x_ratio_anthropic():
+    async def _run():
+        def handler(msgs, cfg, model_name):
+            assert cfg["strata_served_model_name"] == model_name
+            if model_name == "claude-haiku-5-5":
+                return AIMessage(content='{"status":"failed","digest":"haiku_err","confidence":0.0}')
+            return AIMessage(content='{"status":"ok","digest":"sonnet_should_not_run","confidence":0.95}')
+
+        haiku = _FakeAsyncModel("claude-haiku-5-5", handler)
+        sonnet = _FakeAsyncModel("claude-sonnet-5-6", handler)
+        a, s, c, e = _build_env()
+        pool = PrefixCoherentSubagentPool(
+            sonnet,
+            a,
+            s,
+            c,
+            e,
+            role_models={"explorer": haiku},
+            cascade_strong_model=sonnet,
+            cascade_strong_model_name="claude-sonnet-5-6",
+            cascade_cost_ratio_min=5.0,
+        )
+        envs, met = await pool.run_wave_with_metrics(
+            parse_subagent_tasks([{"task_id": "t_haiku", "role": "explorer", "objective": "Scan logs"}])
+        )
+        # 3.0x ratio ($3.00 / $1.00) < 5.0x -> escalation MUST stay disabled!
+        assert envs[0].status == "failed" and envs[0].digest == "haiku_err"
+        assert met.escalated_task_ids == []
+        assert len(sonnet._calls) == 0
+        assert len(haiku._calls) == 1
+
+    asyncio.run(_run())
+
+
+def test_runtime_slack_spec_policy_gating_and_metrics():
+    from strata_react.transactional import SlackGatedSpecVerifyPolicy
+
+    async def _run():
+        policy = SlackGatedSpecVerifyPolicy(
+            max_slack_ms=-1.0,
+            min_free_slots=3,
+            min_hit_rate=0.55,
+            ev_margin_ms=0.5,
+        )
+        a, s, c, e = _build_env()
+        pool = PrefixCoherentSubagentPool(
+            _FakeAsyncModel("gpt-6.2-sol", lambda *_: AIMessage(content='{"status":"ok","digest":"ok","confidence":0.95}')),
+            a,
+            s,
+            c,
+            e,
+            max_concurrency=4,
+            slack_spec_policy=policy,
+        )
+        # Run a tiny wave first so last_metrics is populated.
+        envs, met = await pool.run_wave_with_metrics(
+            parse_subagent_tasks([{"task_id": "seed", "role": "explorer", "objective": "seed"}])
+        )
+        assert envs[0].status == "ok"
+
+        # 1. Negative slack + 4 free slots + high hit rate -> ALLOW.
+        d_allow = pool.should_launch_speculative_dependent(
+            "spec_ver_1",
+            estimated_dep_ms=10.0,
+            estimated_sibling_remaining_ms=4.0,
+            estimated_verify_ms=6.0,
+            estimated_lead_ms=5.0,
+            hit_rate=0.90,
+            active_running_count=0,
+        )
+        assert d_allow["allow"] is True and d_allow["reason"] == "ok" and d_allow["free_slots"] == 4
+
+        # 2. Non-negative slack (W5 case) -> DENY.
+        d_slack = pool.should_launch_speculative_dependent(
+            "spec_ver_2",
+            estimated_dep_ms=5.0,
+            estimated_sibling_remaining_ms=25.0,
+            estimated_verify_ms=5.0,
+            estimated_lead_ms=3.0,
+            hit_rate=0.90,
+            active_running_count=0,
+        )
+        assert d_slack["allow"] is False and d_slack["reason"] == "non_negative_slack"
+
+        # 3. Tight concurrency (free_slots = 4 - 2 = 2 < 3) -> DENY.
+        d_cong = pool.should_launch_speculative_dependent(
+            "spec_ver_3",
+            estimated_dep_ms=10.0,
+            estimated_sibling_remaining_ms=4.0,
+            estimated_verify_ms=6.0,
+            estimated_lead_ms=5.0,
+            hit_rate=0.90,
+            active_running_count=2,
+        )
+        assert d_cong["allow"] is False and d_cong["reason"] == "slot_congestion" and d_cong["free_slots"] == 2
+
+        assert [r["task_id"] for r in met.slack_spec_decisions] == [
+            "spec_ver_1",
+            "spec_ver_2",
+            "spec_ver_3",
+        ]
+
+    asyncio.run(_run())

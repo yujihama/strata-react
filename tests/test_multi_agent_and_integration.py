@@ -226,7 +226,7 @@ def test_public_exports() -> None:
     assert callable(make_handle_store_for_backend)
     assert callable(strip_bound_reasoning_blocks)
     assert StrataMiddleware is not None
-    assert __version__ == "0.5.0"
+    assert __version__ == "0.5.1"
     assert PrefixCoherentSubagentPool is not None
     assert set(("explorer", "analyzer", "patcher", "verifier")).issubset(
         DEFAULT_ROLE_CAPSULES.keys()

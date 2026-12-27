@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 import pytest
 
 from strata_react.abi import KernelABI
@@ -18,6 +18,7 @@ from strata_react.epochs import (
     extract_handle_schemas,
     extract_inline_scalars,
     extract_pinned_ids,
+    is_post_verify_pass_clean,
 )
 from strata_react.handles import HandleStore
 from strata_react.middleware import StrataMiddleware
@@ -279,7 +280,9 @@ def test_middleware_persistent_tape_no_refold_thrash_and_defaults() -> None:
         msgs.append(ToolMessage(content=f"data_{i} " + ("detail " * 420), tool_call_id=f"c{i}"))
     folded1 = mw._maybe_fold_messages(msgs)
     assert folded1 is not None and mw.stats["epoch_folds_applied"] == 1
-    cp1_text = folded1[1].content
+    cp1_raw = folded1[1].content
+    assert isinstance(cp1_raw, list) and cp1_raw[0]["cache_control"] == {"type": "ephemeral"}
+    cp1_text = cp1_raw[0]["text"]
     assert "[STRATA EPOCH CHECKPOINT 1]" in cp1_text
     assert "MULTI-PHASE" not in cp1_text
     assert "PIN-ALPHA-7391" in cp1_text
@@ -291,9 +294,182 @@ def test_middleware_persistent_tape_no_refold_thrash_and_defaults() -> None:
     folded2 = mw._maybe_fold_messages(msgs)
     assert folded2 is not None
     assert mw.stats["epoch_folds_applied"] == 1
-    assert folded2[1].content == cp1_text
+    cp2_text = folded2[1].content[0]["text"] if isinstance(folded2[1].content, list) else folded2[1].content
+    assert cp2_text == cp1_text
 
     # Reset clears committed tape cleanly.
     mw.reset_stats()
     assert mw.stats["epoch_folds_applied"] == 0
     assert mw._epochs == []
+
+
+def test_v051_gpt62_sol_economics_resolution() -> None:
+    sol = resolve_provider_economics("gpt-6.2-sol")
+    assert sol.name == "openai_gpt6_2_sol"
+    assert sol is PROVIDER_ECONOMICS["openai_gpt6_2_sol"]
+    assert sol.input_price_per_m == 2.00
+    assert sol.cache_write_price_per_m == 2.50
+    assert sol.cache_read_price_per_m == 0.10
+    assert sol.output_price_per_m == 10.00
+    assert sol.min_cache_tokens == 1024
+    assert sol.block_size == 128
+    assert sol.encoding_name == "o200k_base"
+    assert math.isclose(sol.rho, 25.0, rel_tol=1e-9)
+    # "sol" must match before generic "gpt-6" / "gpt6" (which maps to terra).
+    assert resolve_provider_economics("openai:gpt-6.2-sol").name == "openai_gpt6_2_sol"
+    assert resolve_provider_economics("gpt6-sol-preview").name == "openai_gpt6_2_sol"
+    assert resolve_provider_economics("gpt-6.1-terra").name == "openai_gpt6_1_terra"
+
+
+def test_v051_breakpoint_pinned_tier1_auto_and_4bp_cap() -> None:
+    store = HandleStore()
+    store.put([{"svc": "auth", "status": 401} for _ in range(25)], label="auth")
+
+    # Defaults on StrataMiddleware.
+    mw_default = StrataMiddleware(handle_store=store)
+    assert mw_default.breakpoint_pinned_tier1 == "auto"
+    assert mw_default.suppress_fold_after_verify_pass is True
+
+    # 1. Anthropic auto -> pins ONLY the latest checkpoint when existing < 4.
+    mw_anth = StrataMiddleware(
+        handle_store=store,
+        provider_or_model="claude-sonnet-5-6",
+        min_turns_between_folds=2,
+        keep_tail_messages=2,
+        min_droppable_tokens=400,
+    )
+    sys_msg = SystemMessage(
+        content=[{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}]
+    )
+    msgs = [HumanMessage(content="Preserve PIN-ALPHA-1001.")]
+    for i in range(1, 5):
+        msgs.append(AIMessage(content=f"s{i}", tool_calls=[{"id": f"c{i}", "name": "read_file", "args": {}}]))
+        msgs.append(ToolMessage(content=f"obs_{i} " + ("row " * 450), tool_call_id=f"c{i}"))
+    out1 = mw_anth._maybe_fold_messages(msgs, system_message=sys_msg)
+    assert out1 is not None and mw_anth.stats["epoch_folds_applied"] == 1
+    assert mw_anth.fold_decisions[-1]["breakpoint_pinned_tier1"] is True
+    assert isinstance(out1[1].content, list)
+    assert out1[1].content[0]["cache_control"] == {"type": "ephemeral"}
+
+    # Trigger Epoch 2 -> Epoch 1 MUST revert to plain string; ONLY Epoch 2 carries cache_control.
+    for i in range(5, 8):
+        msgs.append(AIMessage(content=f"s{i}", tool_calls=[{"id": f"c{i}", "name": "read_file", "args": {}}]))
+        msgs.append(ToolMessage(content=f"obs_{i} " + ("row " * 450), tool_call_id=f"c{i}"))
+    out2 = mw_anth._maybe_fold_messages(msgs, system_message=sys_msg)
+    assert out2 is not None and mw_anth.stats["epoch_folds_applied"] == 2
+    assert isinstance(out2[1].content, str), "Older checkpoint must stay plain string"
+    assert isinstance(out2[2].content, list)
+    assert out2[2].content[0]["cache_control"] == {"type": "ephemeral"}
+
+    # 2. Anthropic at 4 existing cache_control blocks -> MUST NOT add a 5th breakpoint.
+    full_sys = SystemMessage(
+        content=[
+            {"type": "text", "text": "a", "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": "b", "cache_control": {"type": "ephemeral"}},
+        ]
+    )
+    full_msgs = list(msgs)
+    full_msgs[0] = HumanMessage(
+        content=[
+            {"type": "text", "text": "p1", "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": "p2", "cache_control": {"type": "ephemeral"}},
+        ]
+    )
+    mw_cap = StrataMiddleware(
+        handle_store=store,
+        provider_or_model="claude-sonnet-5-6",
+        min_turns_between_folds=2,
+        keep_tail_messages=2,
+        min_droppable_tokens=400,
+    )
+    out_cap = mw_cap._maybe_fold_messages(full_msgs, system_message=full_sys)
+    assert out_cap is not None and mw_cap.stats["epoch_folds_applied"] == 1
+    assert mw_cap.fold_decisions[-1]["breakpoint_pinned_tier1"] is False
+    assert isinstance(out_cap[1].content, str)
+
+    # 3. Non-Anthropic auto (gpt-6.2-sol) -> resolves False, plain string checkpoints.
+    mw_sol = StrataMiddleware(
+        handle_store=store,
+        provider_or_model="gpt-6.2-sol",
+        min_turns_between_folds=2,
+        keep_tail_messages=2,
+        min_droppable_tokens=400,
+    )
+    out_sol = mw_sol._maybe_fold_messages(msgs, system_message=SystemMessage(content="sys"))
+    assert out_sol is not None and mw_sol.stats["epoch_folds_applied"] == 1
+    assert mw_sol.fold_decisions[-1]["provider"] == "openai_gpt6_2_sol"
+    assert mw_sol.fold_decisions[-1]["rho"] == 25.0
+    assert mw_sol.fold_decisions[-1]["breakpoint_pinned_tier1"] is False
+    assert isinstance(out_sol[1].content, str)
+
+
+def test_v051_suppress_fold_after_verify_pass_and_reallow() -> None:
+    store = HandleStore()
+    mw = StrataMiddleware(
+        handle_store=store,
+        provider_or_model="claude-sonnet-5-6",
+        min_turns_between_folds=2,
+        keep_tail_messages=2,
+        min_droppable_tokens=400,
+        suppress_fold_after_verify_pass=True,
+    )
+    msgs = [HumanMessage(content="Fix queue_svc/retry.py and verify.")]
+    for i in range(1, 5):
+        msgs.append(AIMessage(content=f"scan {i}", tool_calls=[{"id": f"r{i}", "name": "read_file", "args": {}}]))
+        msgs.append(ToolMessage(content=f"log_{i} " + ("detail " * 450), name="read_file", tool_call_id=f"r{i}"))
+    # Verification passes -> folding MUST be suppressed!
+    msgs.append(AIMessage(content="run tests", tool_calls=[{"id": "v1", "name": "run_tests", "args": {}}]))
+    msgs.append(ToolMessage(content="VERIFY=PASS\nRan 3 tests\n\nOK", name="run_tests", tool_call_id="v1"))
+    assert is_post_verify_pass_clean(msgs) is True
+    assert mw._maybe_fold_messages(msgs) is None
+    assert mw.stats["epoch_folds_applied"] == 0
+
+    # Subsequent edit invalidates clean verify state -> folding re-allowed, and verify=PASS retained!
+    msgs.append(
+        AIMessage(
+            content="extra tweak",
+            tool_calls=[
+                {
+                    "id": "e1",
+                    "name": "edit_file",
+                    "args": {"file_path": "/queue_svc/retry.py", "old_string": "x = 1", "new_string": "x = 2"},
+                }
+            ],
+        )
+    )
+    msgs.append(ToolMessage(content="edited /queue_svc/retry.py", name="edit_file", tool_call_id="e1"))
+    assert is_post_verify_pass_clean(msgs) is False
+    folded = mw._maybe_fold_messages(msgs)
+    assert folded is not None and mw.stats["epoch_folds_applied"] == 1
+    cp_txt = folded[1].content[0]["text"] if isinstance(folded[1].content, list) else folded[1].content
+    assert "verify=pass" in cp_txt.lower()
+
+    # Subsequent test FAIL also leaves clean state False.
+    msgs.append(AIMessage(content="retest", tool_calls=[{"id": "v2", "name": "run_tests", "args": {}}]))
+    msgs.append(ToolMessage(content="TEST_STATUS=FAIL\nAssertionError", name="run_tests", tool_call_id="v2"))
+    assert is_post_verify_pass_clean(msgs) is False
+
+    # StratifiedContextManager opt-in suppress_fold_on_verify_pass=True.
+    ctx = StratifiedContextManager(
+        tool_signature_directory="op(x:str)->h: Run op",
+        min_turns_between_folds=2,
+        min_tier2_tokens_for_auto_fold=100,
+        suppress_fold_on_verify_pass=True,
+    )
+    ctx.append_tier2(AIMessage(content="scan", tool_calls=[{"id": "t1", "name": "read_file", "args": {}}]))
+    ctx.append_tier2(ToolMessage(content="bulk " * 400, name="read_file", tool_call_id="t1"))
+    ctx.append_tier2(AIMessage(content="verify", tool_calls=[{"id": "t2", "name": "run_tests", "args": {}}]))
+    ctx.append_tier2(ToolMessage(content="TEST_STATUS=PASS\nOK", name="run_tests", tool_call_id="t2"))
+    assert ctx.should_auto_fold() is False
+    assert ctx.fork_for_subagent("Role: verifier", "check").suppress_fold_on_verify_pass is True
+
+
+def test_v051_constitution_raw_numeral_cue_and_token_budget() -> None:
+    toks = count_tokens(DEFAULT_KERNEL_CONSTITUTION, "cl100k_base")
+    assert toks < 650, f"DEFAULT_KERNEL_CONSTITUTION exceeded 650 tokens: {toks}"
+    assert "76760" in DEFAULT_KERNEL_CONSTITUTION
+    assert "$76,760" in DEFAULT_KERNEL_CONSTITUTION
+    assert "group_by->compute" in DEFAULT_KERNEL_CONSTITUTION
+    assert "ONE wave" in DEFAULT_KERNEL_CONSTITUTION
+    assert len(KernelABI().serialized_tools_json().encode("utf-8")) == 2162
+    assert KernelABI().serialized_tools_sha256() == "7c7acbeb8013dfcf0ca86efc13c521292291ed567bcc2240aa6ee56b48294dbf"

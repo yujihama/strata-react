@@ -13,6 +13,7 @@ from strata_react.epochs import (
     StratifiedContextManager,
     build_structured_checkpoint,
     count_tokens,
+    is_post_verify_pass_clean,
     strip_bound_reasoning_blocks,
 )
 from strata_react.handles import HandleStore, safe_ast_eval
@@ -33,8 +34,9 @@ from strata_react.transactional import (
     SlackGatedSpecVerifyPolicy,
     TransactionalOverlayBackend,
 )
+from strata_react.types import OutputContract
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 __all__ = [
     "AutoCommitDecision",
@@ -46,6 +48,7 @@ __all__ = [
     "HandleStore",
     "KernelABI",
     "OnlineHorizonEstimator",
+    "OutputContract",
     "PrefixCoherentSubagentPool",
     "STRATA_MIDDLEWARE_PROTOCOL",
     "SchedulerMetrics",
@@ -61,6 +64,7 @@ __all__ = [
     "count_tokens",
     "create_strata_agent",
     "evaluate_verified_turn1_commit",
+    "is_post_verify_pass_clean",
     "make_backend_tools",
     "make_handle_store_for_backend",
     "physics",

@@ -17,7 +17,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 import json
 import re
-from typing import Any
+from typing import Any, Literal
 
 from deepagents.backends.protocol import BackendConsumer, BackendProtocol
 from langchain.agents.middleware.types import (
@@ -34,9 +34,13 @@ from strata_react.agent import make_handle_store_for_backend
 from strata_react.eag import EAGExecutor
 from strata_react.epochs import (
     DEFAULT_MAX_CHECKPOINT_TOKENS,
+    MAX_CACHE_BREAKPOINTS,
     StructuredCheckpointResult,
+    _count_breakpoints_in_messages,
+    _make_cached_text_blocks,
     build_structured_checkpoint,
     count_tokens,
+    is_post_verify_pass_clean,
     strip_bound_reasoning_blocks,
 )
 from strata_react.handles import HandleStore, looks_like_error
@@ -204,7 +208,8 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         safety_margin_ratio: float = 0.15,
         min_safety_margin_tokens: float = 120.0,
         min_droppable_tokens: int = 800,
-        breakpoint_pinned_tier1: bool = False,
+        breakpoint_pinned_tier1: bool | Literal["auto"] = "auto",
+        suppress_fold_after_verify_pass: bool = True,
     ) -> None:
         self._explicit_handle_store = handle_store is not None
         self.handle_store: HandleStore = handle_store if handle_store is not None else HandleStore()
@@ -226,7 +231,12 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         self.safety_margin_ratio = float(safety_margin_ratio)
         self.min_safety_margin_tokens = float(min_safety_margin_tokens)
         self.min_droppable_tokens = max(64, int(min_droppable_tokens))
-        self.breakpoint_pinned_tier1 = bool(breakpoint_pinned_tier1)
+        if breakpoint_pinned_tier1 != "auto" and not isinstance(breakpoint_pinned_tier1, bool):
+            raise ValueError(
+                f"breakpoint_pinned_tier1 must be bool or 'auto', got {breakpoint_pinned_tier1!r}"
+            )
+        self.breakpoint_pinned_tier1: bool | Literal["auto"] = breakpoint_pinned_tier1
+        self.suppress_fold_after_verify_pass = bool(suppress_fold_after_verify_pass)
 
         # Persistent append-only epoch tape across `wrap_model_call` invocations
         # (fixes v0.4 stateless re-folding cache thrash).
@@ -446,11 +456,47 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         self._anchor_fingerprint = anchor_fp
         return anchor_idx
 
+    def _resolve_tier1_pinning(
+        self,
+        econ: FoldingProviderEconomics,
+        *,
+        system_message: SystemMessage | None,
+        other_messages: Sequence[BaseMessage],
+    ) -> bool:
+        if self.breakpoint_pinned_tier1 == "auto":
+            want_pin = econ.name.startswith("anthropic")
+        else:
+            want_pin = bool(self.breakpoint_pinned_tier1)
+        if not want_pin:
+            return False
+        to_scan: list[BaseMessage] = list(other_messages)
+        if system_message is not None:
+            to_scan.append(system_message)
+        existing_cc = _count_breakpoints_in_messages(to_scan)
+        return existing_cc < MAX_CACHE_BREAKPOINTS
+
+    @staticmethod
+    def _render_epoch_messages(
+        epochs: Sequence[tuple[int, HumanMessage]],
+        *,
+        pin_latest: bool,
+    ) -> list[HumanMessage]:
+        rendered: list[HumanMessage] = []
+        last_idx = len(epochs) - 1
+        for idx, (_, cp_msg) in enumerate(epochs):
+            if pin_latest and idx == last_idx:
+                cp_text = _extract_plain_text(cp_msg.content)
+                rendered.append(HumanMessage(content=_make_cached_text_blocks(cp_text)))
+            else:
+                rendered.append(cp_msg)
+        return rendered
+
     def _maybe_fold_messages(
         self,
         messages: Sequence[BaseMessage],
         *,
         model: Any | None = None,
+        system_message: SystemMessage | None = None,
     ) -> list[BaseMessage] | None:
         if not self.enable_epoch_folding or not messages:
             return None
@@ -460,22 +506,31 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         total_ai_turns = sum(1 for msg in messages if isinstance(msg, AIMessage))
         turn = max(1, total_ai_turns + 1)
 
-        prior_cp_msgs = [cp for _, cp in self._epochs]
+        econ = self._resolve_economics_for_request(model)
         fold_start = self._epochs[-1][0] if self._epochs else prefix_end
         if fold_start > len(messages):
             self.reset_run_state()
             fold_start = prefix_end
-            prior_cp_msgs = []
 
         def _assemble_with_committed() -> list[BaseMessage] | None:
-            if not prior_cp_msgs:
+            if not self._epochs:
                 return None
             surviving = [strip_bound_reasoning_blocks(m) for m in messages[fold_start:]]
-            return [*messages[:prefix_end], *prior_cp_msgs, *surviving]
+            eff_pin = self._resolve_tier1_pinning(
+                econ,
+                system_message=system_message,
+                other_messages=[*messages[:prefix_end], *surviving],
+            )
+            cp_msgs = self._render_epoch_messages(self._epochs, pin_latest=eff_pin)
+            return [*messages[:prefix_end], *cp_msgs, *surviving]
 
         # Exclude surviving-tail AI turns from cooldown (fixes v0.4 back-to-back fold cascade).
         ai_turns_since_fold = total_ai_turns - self._last_fold_ai_count
         if ai_turns_since_fold < self.min_turns_between_folds:
+            return _assemble_with_committed()
+
+        # Suppress new folds after clean verification PASS (re-allowed after edit/FAIL/drift).
+        if self.suppress_fold_after_verify_pass and is_post_verify_pass_clean(messages):
             return _assemble_with_committed()
 
         tail_start = max(fold_start, len(messages) - self.keep_tail_messages)
@@ -499,7 +554,7 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         )
         prior_tier1_tokens = sum(
             count_tokens(_serialize_message_for_count(cp), self.encoding_name)
-            for cp in prior_cp_msgs
+            for _, cp in self._epochs
         )
         # Respect explicit low token thresholds (e.g., unit tests passing 100) while keeping
         # high wire-shift discipline on default 4500+ sessions.
@@ -535,7 +590,12 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         phase = infer_observable_phase(tool_names, tool_outputs)
         prompt_text = _extract_plain_text(messages[anchor_idx].content) if anchor_idx >= 0 else ""
 
-        econ = self._resolve_economics_for_request(model)
+        surviving_tail = [strip_bound_reasoning_blocks(msg) for msg in tail_slice]
+        eff_pin_tier1 = self._resolve_tier1_pinning(
+            econ,
+            system_message=system_message,
+            other_messages=[*messages[:prefix_end], *surviving_tail],
+        )
         decision = should_fold_epoch_adaptive(
             droppable_tokens=droppable_tokens,
             shifted_tokens=shifted_tokens,
@@ -546,7 +606,7 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
             safety_margin_ratio=self.safety_margin_ratio,
             min_safety_margin_tokens=eff_min_margin,
             min_droppable_tokens=eff_min_drop,
-            breakpoint_pinned_tier1=self.breakpoint_pinned_tier1,
+            breakpoint_pinned_tier1=eff_pin_tier1,
             enable_adaptive_horizon=self.enable_adaptive_horizon,
             turn=turn,
             completed_subgoals=completed_subgoals,
@@ -562,6 +622,7 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
                 "rho": econ.rho,
                 "h_hat": decision.h_hat,
                 "phase": phase,
+                "breakpoint_pinned_tier1": eff_pin_tier1,
                 "droppable_tokens": decision.droppable_tokens,
                 "shifted_tokens": decision.shifted_tokens,
                 "prior_tier1_tokens": decision.prior_tier1_tokens,
@@ -598,9 +659,9 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         checkpoint_msg = HumanMessage(content=cp_res.text)
         self._epochs.append((tail_start, checkpoint_msg))
         self._last_fold_ai_count = total_ai_turns
-        surviving_tail = [strip_bound_reasoning_blocks(msg) for msg in tail_slice]
         self.stats["epoch_folds_applied"] += 1
-        return [*messages[:prefix_end], *(cp for _, cp in self._epochs), *surviving_tail]
+        cp_msgs = self._render_epoch_messages(self._epochs, pin_latest=eff_pin_tier1)
+        return [*messages[:prefix_end], *cp_msgs, *surviving_tail]
 
     def _prepare_model_request(self, request: ModelRequest) -> ModelRequest:
         overrides: dict[str, Any] = {}
@@ -608,7 +669,11 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         if new_sys is not request.system_message:
             overrides["system_message"] = new_sys
 
-        folded = self._maybe_fold_messages(list(request.messages or ()), model=request.model)
+        folded = self._maybe_fold_messages(
+            list(request.messages or ()),
+            model=request.model,
+            system_message=new_sys,
+        )
         if folded is not None:
             overrides["messages"] = folded
 

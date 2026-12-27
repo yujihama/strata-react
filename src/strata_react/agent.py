@@ -20,6 +20,7 @@ import contextvars
 import inspect
 import json
 from pathlib import PurePosixPath
+import re
 from typing import Annotated, Any, Literal, TypedDict
 
 from deepagents.backends.protocol import BackendProtocol
@@ -41,7 +42,7 @@ from strata_react.epochs import (
     count_tokens,
     strip_bound_reasoning_blocks,
 )
-from strata_react.handles import HandleStore, normalize_handle_id
+from strata_react.handles import HandleStore, looks_like_error, normalize_handle_id
 from strata_react.swarm_runtime import (
     PrefixCoherentSubagentPool,
     format_wave_envelopes,
@@ -50,7 +51,7 @@ from strata_react.swarm_runtime import (
     render_eag_observation,
 )
 from strata_react.transactional import CommitLedger, CommitResult, TransactionalOverlayBackend
-from strata_react.types import EpochCheckpoint, HandleDigest
+from strata_react.types import EpochCheckpoint, HandleDigest, OutputContract
 
 _MAX_INLINE_CHARS = 100_000
 _CATALOG_HANDLE_ID = "h_tool_catalog"
@@ -799,6 +800,97 @@ class _ScopedSubagentOverlay:
         return getattr(self._overlay, name)
 
 
+_VERIFY_FAIL_MARKER_RE = re.compile(r"(?:TEST_STATUS=FAIL|VERIFY=FAIL|ERROR:|\bFAIL\b|\bFAILED\b)")
+
+
+def _normalize_contract_path(path: str) -> str:
+    cleaned = str(path).strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned.lstrip("/")
+
+
+def _evaluate_output_contract(
+    contract: OutputContract,
+    store: HandleStore,
+) -> tuple[bool, str | None, str]:
+    """Verify provenance, post-mutation verification pass, extractors, and render template."""
+    read_paths = {_normalize_contract_path(p) for p in store.verified_paths_read()}
+    for req_path in contract.required_paths_read:
+        norm = _normalize_contract_path(req_path)
+        if norm not in read_paths:
+            return False, None, f"missing_required_read:{norm}"
+
+    if contract.require_verification_pass:
+        entries = list(store.provenance_entries)
+        last_mut_seq = max(
+            (
+                int(e["seq"])
+                for e in entries
+                if e.get("is_mutation") and e.get("status") == "ok"
+            ),
+            default=-1,
+        )
+        prefixes = tuple(p.lower() for p in contract.verification_op_prefixes)
+        post_verifies = [
+            e
+            for e in entries
+            if int(e["seq"]) > last_mut_seq
+            and (
+                bool(e.get("is_verification"))
+                or any(str(e.get("op", "")).lower().startswith(pref) for pref in prefixes)
+            )
+        ]
+        if not post_verifies:
+            return False, None, "missing_post_mutation_verification"
+        for ve in post_verifies:
+            if ve.get("status") != "ok":
+                return False, None, f"verification_status_not_ok:{ve.get('op')}"
+            hid = str(ve.get("handle_id") or "")
+            if hid and store.has(hid):
+                raw_txt = _render_raw_output(store.get_raw(hid), max_chars=20_000)
+                if _VERIFY_FAIL_MARKER_RE.search(raw_txt):
+                    return False, None, f"verification_output_failed:{ve.get('op')}"
+                digest = store.get_digest(hid)
+                if _VERIFY_FAIL_MARKER_RE.search(digest.preview):
+                    return False, None, f"verification_digest_failed:{ve.get('op')}"
+
+    resolved_vars: dict[str, Any] = {}
+    for var_name, extractor in contract.extractors.items():
+        try:
+            if callable(extractor):
+                val = extractor(store)
+            elif isinstance(extractor, str):
+                s = extractor.strip()
+                if s.startswith("$"):
+                    val, resolved_ref = store.resolve_ref_value(s)
+                    if resolved_ref is None:
+                        return False, None, f"unresolved_extractor:{var_name}"
+                elif store.has(s):
+                    val = store.get_raw(s)
+                else:
+                    return False, None, f"missing_handle_extractor:{var_name}"
+            else:
+                val = extractor
+        except Exception as exc:
+            return False, None, f"extractor_error:{var_name}:{type(exc).__name__}"
+        if val is None or looks_like_error(val):
+            return False, None, f"invalid_extractor_value:{var_name}"
+        resolved_vars[var_name] = val
+
+    try:
+        rendered = store.dp_render_template(
+            contract.template,
+            vars=resolved_vars,
+            strict=True,
+        )
+    except Exception as exc:
+        return False, None, f"template_error:{type(exc).__name__}"
+    if not rendered.get("grounded") or rendered.get("missing"):
+        return False, None, f"template_ungrounded:{rendered.get('missing')}"
+    return True, str(rendered.get("text", "")), "ok"
+
+
 def _infer_model_name(model: Any) -> str | None:
     for attr in ("model_name", "model"):
         val = getattr(model, attr, None)
@@ -873,6 +965,13 @@ def create_strata_agent(
     breakpoint_pinned_tier1: bool = True,
     enable_transactions: bool = True,
     commit_ledger: CommitLedger | None = None,
+    cascade_strong_model: BaseChatModel | None = None,
+    cascade_strong_model_name: str | None = None,
+    cascade_cost_ratio_min: float = 5.0,
+    slack_spec_policy: Any | None = None,
+    deduplicate_identical_mutations: bool = True,
+    suppress_fold_on_verify_pass: bool = True,
+    output_contract: OutputContract | None = None,
 ) -> CompiledStateGraph:
     """Create a STRATA-ReAct LangGraph agent compatible with ``deepagents``.
 
@@ -976,6 +1075,7 @@ def create_strata_agent(
         on_tx_begin=_on_tx_begin if tx_active_enabled else None,
         on_tx_commit=_on_tx_commit if tx_active_enabled else None,
         on_tx_rollback=_on_tx_rollback if tx_active_enabled else None,
+        deduplicate_identical_mutations=deduplicate_identical_mutations,
     )
 
     # Store full tool catalog outside user handle numbering so tool outputs start at $h1.
@@ -1023,6 +1123,7 @@ def create_strata_agent(
             provider_or_model=eff_provider_or_model,
             breakpoint_pinned_tier1=breakpoint_pinned_tier1,
             handle_store=store,
+            suppress_fold_on_verify_pass=suppress_fold_on_verify_pass,
         )
 
     runtime_box: dict[str, Any] = {
@@ -1064,6 +1165,10 @@ def create_strata_agent(
         catalog_store=catalog_store,
         catalog_handle_id=_CATALOG_HANDLE_ID,
         overlay_factory=_subagent_overlay_factory if tx_active_enabled else None,
+        cascade_strong_model=cascade_strong_model,
+        cascade_strong_model_name=cascade_strong_model_name,
+        cascade_cost_ratio_min=cascade_cost_ratio_min,
+        slack_spec_policy=slack_spec_policy,
     )
     runtime_box["subagent_pool"] = subagent_pool
 
@@ -1150,6 +1255,7 @@ def create_strata_agent(
             # Initialize a fresh run context cloned from immutable Tier 0.
             ctx = _new_context()
             kernel_abi.todo_tracker.reset()
+            eag_executor.reset_mutation_history()
             runtime_box["context"] = ctx
             runtime_box["edited_files"] = []
             subagent_pool.update_parent_context(ctx)
@@ -1163,6 +1269,7 @@ def create_strata_agent(
                 "direct_tool_calls": 0,
                 "consecutive_singleton_eags": 0,
                 "fast_path_used": False,
+                "evidence_finalizer_used": False,
                 "ablation_flags": {
                     "enable_handles": enable_handles,
                     "enable_eag": enable_eag,
@@ -1177,6 +1284,11 @@ def create_strata_agent(
                     "use_structured_checkpoints": use_structured_checkpoints,
                     "enable_adaptive_horizon": enable_adaptive_horizon,
                     "enable_transactions": tx_active_enabled,
+                    "deduplicate_identical_mutations": deduplicate_identical_mutations,
+                    "suppress_fold_on_verify_pass": suppress_fold_on_verify_pass,
+                    "has_output_contract": output_contract is not None,
+                    "has_cascade_strong_model": cascade_strong_model is not None,
+                    "has_slack_spec_policy": slack_spec_policy is not None,
                 },
             }
             init_messages = list(state.get("messages") or [])
@@ -1437,6 +1549,14 @@ def create_strata_agent(
                     _record_file_edit_clue(tc_name, args, runtime_box["edited_files"])
                     if enable_handles:
                         digest = store.put(raw_out, label=tc_name)
+                        store.record_provenance(
+                            tc_name,
+                            args,
+                            digest.handle_id,
+                            digest.sha256,
+                            digest.byte_size,
+                            status="error" if (digest.kind == "error" or looks_like_error(raw_out)) else "ok",
+                        )
                         obs = digest.to_compact_prompt()
                     else:
                         obs = _render_raw_output(raw_out)
@@ -1493,17 +1613,35 @@ def create_strata_agent(
                     }
                 )
 
+        out_messages: list[BaseMessage] = list(tool_messages)
+        if output_contract is not None:
+            ok_contract, rendered_text, reason_contract = _evaluate_output_contract(
+                output_contract, store
+            )
+            meta["output_contract_status"] = reason_contract
+            if ok_contract and rendered_text is not None:
+                final_msg = AIMessage(content=rendered_text)
+                out_messages.append(final_msg)
+                ctx.append_tier2(final_msg)
+                meta["evidence_finalizer_used"] = True
+
         meta["tier1_epochs"] = len(ctx.tier1_checkpoints)
         runtime_box["meta"] = meta
         _sync_graph_attrs()
 
         return {
-            "messages": tool_messages,
+            "messages": out_messages,
             "checkpoints": list(ctx.tier1_checkpoints),
             "handles": store.list_digests(),
             "progress": kernel_abi.todo_tracker.summary(),
             "trace_meta": meta,
         }
+
+    def _route_after_tools(state: StrataAgentState) -> str:
+        meta = state.get("trace_meta") or {}
+        if meta.get("evidence_finalizer_used"):
+            return END
+        return "model"
 
     def _route_after_model(state: StrataAgentState) -> str:
         messages = state.get("messages") or []
@@ -1531,7 +1669,7 @@ def create_strata_agent(
     workflow.add_node("tools", RunnableLambda(_tools_node_sync, afunc=_tools_node))
     workflow.set_entry_point("model")
     workflow.add_conditional_edges("model", _route_after_model, {"tools": "tools", END: END})
-    workflow.add_edge("tools", "model")
+    workflow.add_conditional_edges("tools", _route_after_tools, {"model": "model", END: END})
 
     graph = workflow.compile(checkpointer=checkpointer, name=name)
 
@@ -1545,7 +1683,7 @@ def create_strata_agent(
     graph.strata_todo_tracker = kernel_abi.todo_tracker
     graph.strata_trace_meta = runtime_box["meta"]
     graph.strata_commit_ledger = shared_ledger
-    graph.strata_version = "0.5.0"
+    graph.strata_version = "0.5.1"
     graph.strata_ablation_flags = {
         "enable_handles": enable_handles,
         "enable_eag": enable_eag,
@@ -1560,6 +1698,11 @@ def create_strata_agent(
         "use_structured_checkpoints": use_structured_checkpoints,
         "enable_adaptive_horizon": enable_adaptive_horizon,
         "enable_transactions": tx_active_enabled,
+        "deduplicate_identical_mutations": deduplicate_identical_mutations,
+        "suppress_fold_on_verify_pass": suppress_fold_on_verify_pass,
+        "has_output_contract": output_contract is not None,
+        "has_cascade_strong_model": cascade_strong_model is not None,
+        "has_slack_spec_policy": slack_spec_policy is not None,
     }
     return graph
 

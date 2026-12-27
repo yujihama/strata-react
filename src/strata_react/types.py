@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -132,3 +133,14 @@ class SubagentContractEnvelope:
     output_handles: list[HandleDigest]
     confidence: float
     wall_time_ms: float = 0.0
+
+
+@dataclass(frozen=True)
+class OutputContract:
+    """Declarative evidence-backed finalizer contract (zero task-specific hardcoding)."""
+
+    template: str
+    extractors: Mapping[str, Callable[[Any], Any] | str]
+    required_paths_read: Sequence[str] = ()
+    require_verification_pass: bool = True
+    verification_op_prefixes: tuple[str, ...] = ("verify", "run_", "test")

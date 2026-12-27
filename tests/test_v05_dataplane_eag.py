@@ -278,3 +278,156 @@ async def test_transactional_hook_commit_and_abort_all_rollback() -> None:
     assert r_br.tripped_guard is not None
     assert getattr(r_br, "_tx_status") == "committed"
     assert events == ["cb_begin", "begin", "cb_commit", "commit"]
+
+
+async def test_provenance_ledger_and_clear() -> None:
+    store = HandleStore()
+    executor = EAGExecutor(
+        {
+            "read": lambda file_path: f"contents of {file_path}",
+            "fetch_shard": lambda shard_id: {"shard": shard_id, "ok": True},
+            "write_file": lambda file_path, content: {"ok": True, "path": file_path},
+            "verify_fix": lambda: "VERIFY=PASS",
+            "fail_read": lambda path: "ERROR: not found",
+        },
+        store,
+    )
+    plan = EAGPlan(
+        nodes=[
+            EAGNode("r1", "read", {"file_path": "/billing/ledger.py"}),
+            EAGNode("r2", "fetch_shard", {"shard_id": "ops_shard_3.log"}),
+            EAGNode("r_bad", "fail_read", {"path": "/missing.log"}),
+            EAGNode("w1", "write_file", {"file_path": "/billing/ledger.py", "content": "x = 1"}, depends_on=["r1"]),
+            EAGNode("v1", "verify_fix", {}, depends_on=["w1"]),
+            EAGNode("agg", "dp.aggregate", {"source": "$r2", "op": "count"}),
+        ]
+    )
+    rep = await executor.execute(plan)
+    assert rep.tripped_guard is None
+
+    entries = store.provenance_entries
+    assert len(entries) == 5  # dp.aggregate skipped
+    assert [e["seq"] for e in entries] == [1, 2, 3, 4, 5]
+    by_op = {e["op"]: e for e in entries}
+    assert by_op["read"]["is_mutation"] is False
+    assert by_op["read"]["paths"] == ["billing/ledger.py"]
+    assert by_op["fetch_shard"]["paths"] == ["ops_shard_3.log"]
+    assert by_op["fail_read"]["status"] == "error"
+    assert by_op["write_file"]["is_mutation"] is True
+    assert by_op["verify_fix"]["is_verification"] is True
+    # Verify post-mutation ordering via monotonic seq
+    assert by_op["verify_fix"]["seq"] > by_op["write_file"]["seq"]
+    # verified_paths_read excludes errored reads and mutations
+    assert store.verified_paths_read() == ["billing/ledger.py", "ops_shard_3.log"]
+
+    store.clear()
+    assert store.provenance_entries == ()
+    assert store.verified_paths_read() == []
+
+
+async def test_idempotent_duplicate_mutation_guard_and_conflict_invalidation() -> None:
+    calls: list[tuple[str, str]] = []
+
+    def write_file(file_path: str, content: str) -> dict[str, str]:
+        calls.append((file_path, content))
+        return {"path": file_path, "content": content}
+
+    def patch_cfg(backoff_base: int) -> dict[str, int]:
+        calls.append(("patch_cfg", str(backoff_base)))
+        return {"backoff_base": backoff_base}
+
+    store = HandleStore()
+    executor = EAGExecutor(
+        {"write_file": write_file, "patch_cfg": patch_cfg},
+        store,
+        deduplicate_identical_mutations=True,
+    )
+
+    # First write executes
+    r1 = await executor.execute(EAGPlan(nodes=[EAGNode("w1", "write_file", {"file_path": "/a.py", "content": "v1"})]))
+    assert len(calls) == 1
+    assert getattr(r1, "_idempotent_noops") == {}
+
+    # Exact duplicate write -> IDEMPOTENT_NOOP (does NOT re-invoke!)
+    r2 = await executor.execute(EAGPlan(nodes=[EAGNode("w2", "write_file", {"file_path": "/a.py", "content": "v1"})]))
+    assert len(calls) == 1
+    assert "w2" in getattr(r2, "_idempotent_noops")
+    assert "[IDEMPOTENT_NOOP]" in getattr(r2, "_zero_result_hints")["w2"]
+    assert r2.completed_nodes["w2"].handle_id == r1.completed_nodes["w1"].handle_id
+
+    # Intervening conflicting mutation to same path executes and invalidates v1 cache
+    await executor.execute(EAGPlan(nodes=[EAGNode("w3", "write_file", {"file_path": "/a.py", "content": "v2"})]))
+    assert len(calls) == 2
+
+    # Re-applying v1 after v2 MUST execute again!
+    r4 = await executor.execute(EAGPlan(nodes=[EAGNode("w4", "write_file", {"file_path": "/a.py", "content": "v1"})]))
+    assert len(calls) == 3
+    assert getattr(r4, "_idempotent_noops") == {}
+
+    # reset_mutation_history allows re-executing exact same write
+    executor.reset_mutation_history()
+    await executor.execute(EAGPlan(nodes=[EAGNode("w5", "write_file", {"file_path": "/a.py", "content": "v1"})]))
+    assert len(calls) == 4
+
+    # Pathless patch_* tool also deduplicates and invalidates on arg change
+    await executor.execute(EAGPlan(nodes=[EAGNode("p1", "patch_cfg", {"backoff_base": 2})]))
+    await executor.execute(EAGPlan(nodes=[EAGNode("p2", "patch_cfg", {"backoff_base": 2})]))
+    assert len([c for c in calls if c[0] == "patch_cfg"]) == 1
+    await executor.execute(EAGPlan(nodes=[EAGNode("p3", "patch_cfg", {"backoff_base": 5})]))
+    await executor.execute(EAGPlan(nodes=[EAGNode("p4", "patch_cfg", {"backoff_base": 2})]))
+    assert len([c for c in calls if c[0] == "patch_cfg"]) == 3
+
+
+def test_weighted_sum_dot_and_ungrouped_render_template() -> None:
+    store = HandleStore()
+    grouped = {"USD": 27000, "EUR": 10100, "GBP": 17800, "JPY": 1640000}
+    fx = {"USD": 1.0, "EUR": 1.10, "GBP": 1.25, "JPY": 0.01}
+    h_g = store.put(grouped)
+    h_fx = store.put(fx)
+
+    assert store.dp_compute("round(weighted_sum(g, fx))", {"g": f"${h_g.handle_id}", "fx": f"${h_fx.handle_id}"}) == 76760
+    assert store.dp_compute("dot(a, b)", {"a": [2, 3, 4], "b": [10, 20, 30]}) == 200
+    assert store.dp_compute("weighted_sum(g, fx)", {"g": {"USD": 10, "EXTRA": 99}, "fx": {"USD": 2}}) == 20
+
+    # Reject non-numeric / mismatched dot / non-mapping weighted_sum
+    with pytest.raises(ValueError):
+        safe_ast_eval("dot([1, 2], [1])")
+    with pytest.raises(ValueError):
+        safe_ast_eval("weighted_sum([1], [1])")
+    with pytest.raises(ValueError):
+        safe_ast_eval("dot([True], [1])")
+
+    # Ungrouped canonical formatting in dp.render_template (no thousands commas, no .0 on integral floats)
+    tpl = store.dp_render_template(
+        "paid={{total}} net={{net}} ratio={{r}}",
+        vars={"total": 76760, "net": 45000.0, "r": 396.3},
+    )
+    assert tpl["text"] == "paid=76760 net=45000 ratio=396.3"
+    assert "," not in tpl["text"]
+
+
+async def test_transaction_overlay_commit_result_ok_attribute() -> None:
+    from dataclasses import dataclass
+
+    @dataclass
+    class _CommitResult:
+        ok: bool
+
+    class _OverlayOk:
+        def __init__(self, ok: bool) -> None:
+            self._ok = ok
+
+        def commit(self) -> _CommitResult:
+            return _CommitResult(ok=self._ok)
+
+        def rollback(self) -> None:
+            pass
+
+    store = HandleStore()
+    ex_pass = EAGExecutor({"noop": lambda: "ok"}, store, transaction_overlay=_OverlayOk(True))
+    r_pass = await ex_pass.execute(EAGPlan(nodes=[EAGNode("n1", "noop")]))
+    assert getattr(r_pass, "_tx_status") == "committed"
+
+    ex_fail = EAGExecutor({"noop": lambda: "ok"}, store, transaction_overlay=_OverlayOk(False))
+    r_fail = await ex_fail.execute(EAGPlan(nodes=[EAGNode("n1", "noop")]))
+    assert getattr(r_fail, "_tx_status") == "commit_failed"
