@@ -1,30 +1,25 @@
-# STRATA-ReAct (`v0.4.0`)
+# STRATA-ReAct (`v0.5.0`)
 
 **STRATA-ReAct** は、LangChain [`deepagents==0.7.56`](docs/01_deepagents_forensics_and_literature.md) および ReAct 系エージェントの **5 大構造的ボトルネック**（観測値の値渡し $O(T^2)$ 肥大化、1-hop 逐次遅延、ツールスキーマ肥大化 vs. byte-0 KV キャッシュ破棄、鋸歯状要約クリフ、コールドキャッシュ・散文媒介 SubAgent）を、**追加学習ゼロ（training-free）のハーネス層設計**で同時に解消する Python ライブラリである。
 
-- **バージョン**: `strata-react 0.4.0`（`__version__ = "0.4.0"`）
+- **バージョン**: `strata-react 0.5.0`（`__version__ = "0.5.0"`）
 - **対応環境**: Python `>=3.13,<3.14`（検証環境: CPython `3.13.12` / Windows）、`deepagents==0.7.56`、`langchain==1.7.1`、`langchain-core==1.9.6`、`langgraph==1.3.6`、`tiktoken==0.14.0`
-- **累計実運用検証**: **124 ライブ API ラン / 総費用推計 `$3.715423`**（v0.1: 32 ラン / `$1.427976`、v0.2: 35 ラン / `$0.465563`、v0.3: 21 ラン / `$0.442916`、v0.4: 36 ラン / `$1.378968`）
-
-## W5 全体の評価
-
-4役で障害調査、修正、検証、報告を行う課題を実 API で測定しました。Terra の平均所要時間は通常実行で 21.13 秒、依存が満たされた時点での実行と定型報告の組み合わせで 13.41 秒、さらに先行検証を加えると 14.39 秒でした。各条件は同一課題で4回ずつ測定しています。
-
-[全体評価と制約](whole/REPORT.md) · [実測値](whole/TABLES.md) · [再現手順](whole/METHODS.md) · [タイムラインの HTML](whole/Timeline.html)
+- **実運用検証フェーズ（別会計で分離計上）**:
+  - **v0.1–v0.4**: **124 ライブ API ラン / `$3.715423`**（v0.1: 32 ラン / `$1.427976`、v0.2: 35 ラン / `$0.465563`、v0.3: 21 ラン / `$0.442916`、v0.4: 36 ラン / `$1.378968`）
+  - **GPT-6 Phase A+B**（[`docs/10`](docs/10_gpt6_ab_measurement_and_fold_report.md)）: **274 ライブ API ラン / `$2.823192`**
+  - **STRATA-ReAct v0.5**（[`docs/11`](docs/11_strata_v05_architecture_and_empirical_report.md)）: **192 ライブ API ラン / `$2.631736`**（`gpt-6-luna` & `gpt-6.1-terra`）
 
 ## はじめに
 
-Python 3.13 と uv を使います。以下のテストと保存済みデータの照合に API キーは不要です。
+Python 3.13 と uv を使います。以下のテストに API キーは不要です。
 
 ~~~sh
 uv sync --frozen
 uv run --frozen python -m pytest -q tests lab/test_safety.py whole/test_whole.py
-uv run --frozen python check.py
-uv run --frozen python -m whole.analyze --complete
 ~~~
 
-- [ライブラリ](src/strata_react/) と [既存の評価資料](docs/) は v0.4 を基にしたスナップショットです。
-- [投機実行の研究](REPORT.md) は [実験用コード](lab/) と [集計表](results/summary.csv) を含みます。ライブラリで自動的には有効になりません。
+- このブランチは v0.4（コミット `6bb4d00`）から分岐した、効率化アーキテクチャ研究の v0.5 です。同じく v0.4 から分岐した投機実行研究の v0.5（ブランチ `feat/strata-react-v0.5`）とは別の実装で、設計と既定値が異なります。
+- `lab/`、`results/`、`whole/` と [初期の投機実行レポート](REPORT.md) は v0.4 のソースに固定した記録です。`check.py` と `whole` の照合は `6bb4d00` で実行してください。
 - 実 API のベンチマークは料金が発生します。利用するプロバイダーのキーだけを環境変数に設定してください。保存済み結果の上書きを避けるため、再測定には別の作業コピーを使ってください。
 
 ---
@@ -78,7 +73,7 @@ agent = create_strata_agent(
     enable_handles=True,
     enable_eag=True,
     enable_constant_abi=True,
-    enable_epoch_folding=True,
+    enable_epoch_folding="auto",  # GPT-6 系は自動 OFF（max_context_tokens=110000 緊急折畳維持）
     enable_prefix_subagents=True,
     enable_fast_path=True,
     inline_threshold_bytes=2048,
@@ -108,7 +103,7 @@ mw = StrataMiddleware(
     offload_threshold_bytes=2048,
     preview_chars=280,
     enable_data_plane_tools=True,
-    enable_epoch_folding=True,  # 10 ターン未満の短期 Claude 5.6 タスクでは False 推奨（§4 参照）
+    enable_epoch_folding="auto",  # Turn 1 自動モデル検出対応（GPT-6 系は自動 OFF、短期 Claude 5.6 は False 推奨）
     min_tier2_tokens_for_auto_fold=4500,
     min_turns_between_folds=4,
     keep_tail_messages=6,
@@ -132,7 +127,7 @@ print(mw.stats)
 
 ## 3. 実証ハイライト（STRATA-ReAct v0.4 — 36 ライブ API ラン）
 
-出典: [`benchmarks/results/live_v04_summary.json`](benchmarks/results/live_v04_summary.json)（36/36 ラン、**実行エラー 0 件・HTTP 400 0 件・Anthropic ワークアラウンド完全ゼロ**、推定費用 **`$1.378968`**、総合正答率 `strict 27/36` / `norm 31/36`）。
+出典: [`benchmarks/results/live_v04_summary.json`](benchmarks/results/live_v04_summary.json)（36/36 ラン、**実行エラー 0 件・HTTP 400 0 件・Anthropic ワークアラウンド完全ゼロ**、実費 **`$1.378968`**、総合正答率 `strict 27/36` / `norm 31/36`）。
 
 | キャンペーン | 検証対象 / 比較条件 | 実測ハイライト |
 |---|---|---|
@@ -142,6 +137,19 @@ print(mw.stats)
 | **P4a `hedge_group` 実キャンセル** | `primary` `9.0s` 遅延 vs `replica` `0.05s` | ・`gpt-6.1-terra`: `replica_probe` 勝利、**`primary_probe` を `3.002s` で実キャンセル**（`cancelled_by_hedge_winner:replica_probe`）、**`wall 8.43s` vs unhedged `12.80s`（`-34.20%`）**<br>・`claude-haiku-5-5`: `S=T`, `hdg_c=1`, `18.67s` |
 | **P4b 小型モデル自己修復** | 仮想パス正規化・曖昧候補・`<1KB` 診断 | ・`openai/gpt-4.1-mini` W1: **`S=T N=T`（`$0.005529`）へ初突破**（v0.1〜v0.3 全敗から回復）<br>・`qwen/qwen3.6-flash` W1: **`S=T N=T`（`$0.009441`）**<br>・`qwen/qwen3.6-flash` W4: `S=F N=T`（`$0.003074`）、`openai/gpt-4.1-mini` W4: `S=F N=F`（`$0.002826`） |
 | **P4c GPT-6 `/v1/responses`** | `reasoning_effort="low"` vs v0.3 `/v1/chat/completions` (`W1`) | ・`gpt-6.1-terra`: **`$0.008371`（`-52.66%`）, `in -54.61%`, `wall 16.10s`（`-30.85%`）**, `reas=8`, `N=T`, `schema 2,162->2,162 B`<br>・`gpt-6-luna`: **`$0.000877`（`-19.76%`）, `in -29.61%`, `wall 7.89s`（`-38.74%`）**, `reas=0`, `N=T`, `schema 2,162->2,162 B` |
+
+### 3.2 STRATA-ReAct v0.5 拡張機能と採否サマリー（192 ライブ API ラン）
+
+出典: [`docs/11_strata_v05_architecture_and_empirical_report.md`](docs/11_strata_v05_architecture_and_empirical_report.md)（Cycle 1: 70 + sanity 4、Cycle 2: 43 + sanity 1、封印 Holdout Cycle 3: 74、合計 **192 ラン / `$2.631736`**、対象: `gpt-6-luna` & `gpt-6.1-terra`、`cold_verified = 176/176`、`evidence_complete = 74/74`、実行エラー `0/74`、`holdout_lock_verified = True`）。
+
+- **採用（既定 ON）**
+  - **#1 モデル別履歴圧縮自動 OFF**: `enable_epoch_folding="auto"` により `gpt-6-luna` / `gpt-6.1-terra` で既定 `False`、`max_context_tokens=110_000` の緊急折畳セーフティネットを維持（`StrataMiddleware` も Turn 1 自動モデル検出対応）。
+  - **#2 イベント駆動 DAG サブエージェント・スケジューラ**: `subagent_scheduler_mode="event_driven"`, `on_dependency_failure="abort"`（`VH2` 全条件 `20/20`、`ev=20/20`）。
+  - **#3 型付き `EvidenceLedger` + `IdempotentWriteGuard` + `FutureHandle` / `PartialExpr`**: ドメインツールとバックエンド `read` / `write` / `edit` の SHA-256 統合証跡および重複書込阻止（`T1` の `w>=2` 失敗を `4/40 (10.0%) → 0/20 (0.0%)` へ解消、実重複 `5` 回ブロック）。
+- **条件付き採用（Opt-in）**
+  - **#4 臨界経路適応型投機サンドボックス**: 既定 `speculation_mode="off"`（Opt-in `"adaptive"`）。書込後発火＋スレッド完了待ち `tmp_dir` 回収により Cycle 2/3 で `FileNotFoundError=0`。`T1` 非臨界で `3/4` スキップ（`-18.85%` 費用 / `-28.72%` 時間）、`T3`・`VH3` で `3/3` 採用（破棄 `$0`）だが、`VH1` では `2` 回起動・`2` 回破棄（`$0.00629`）。
+  - **#5 ランタイム検証限定 `gpt-6-luna -> gpt-6.1-terra` 段階昇格**: `create_escalating_strata_agent`（`WorkspaceSnapshotter` ロールバック付き）。対 Terra 単体で **`T2` `-91.17%` / `T5` `-86.93%` / `VH2` `-90.20%` / `VH1` `-92.22%`**（`-86.9%〜-92.2%`）の費用削減。
+  - **#6 `OutputContract` による決定的最終 LLM 省略**: 既定 `output_contract=None` のため明示指定時のみ有効。`T1` Terra で **`-21.44%` 費用 / `-37.73%` 時間**、`T4` 自由記述は自動フォールバック、`<KEY>=FAIL` 時は省略拒否。**重要制約**: 封印 `VH3` で実証された通り、`OutputContract` テンプレートがプロンプト要求の出力項目・派生計算値を網羅していない場合は項目欠落（`str=0/15`, `sem=0/15`）が起きるため、全要求フィールドを契約に含めること。
 
 ---
 
@@ -164,6 +172,12 @@ print(mw.stats)
 - **短期 Claude ブラウンフィールド統合**: `StrataMiddleware` の `min_tier2_tokens_for_auto_fold`（既定 `4500`）は長期セッション向けである。10 ターン未満の短期 `claude-sonnet-5-6` ログ解析では折畳がターン数・書込コストを増やす場合がある（P2 W2 で **`+105.09%`**）ため、`enable_epoch_folding=False` または高い閾値へ調整すること。
 - **残存する小型モデル・集計の揺らぎ**: `openai/gpt-4.1-mini` の W4（請求書合計算出を見送り `S=F N=F`）、`gpt-6-luna` の P1（`chk=3/3` だがログ集計 `S=F`）および P2 W2（`mw`/`native` 双方 `S=F`）が残る。
 - **P3 連続試行のキャッシュ暖機**: 同一プロンプトの `t2`/`t3` ではプロバイダ側キャッシュが暖機されるため、先行単発ベースラインとの比較は `cold t1` を基準に解釈すること。
+- **マルチターン・並行実行・チェックポイント再開**: `create_strata_agent` は `checkpointer` + `thread_id` によるマルチターン会話、単一エージェントインスタンス上の並行 `asyncio.gather` 呼び出し、およびプロセス再起動をまたぐチェックポイント再開に対応している（`max_turns` はユーザーリクエスト単位で適用され、スレッド通算ターン数は `state["trace_meta"]["cumulative_turns_executed"]` で追跡）。
+- **`StrataMiddleware` の折畳永続化**: `before_model` / `abefore_model` を介してエポック折畳チェックポイントをグラフの `state["messages"]` へ永続化し、同一区間の再折畳を防止する（`min_turns_between_folds` は折畳後の新規 AI ターンのみをカウントし、チェックポイント `facts` 抽出前に署名付き `thinking` ブロックを除去する）。
+- **再起動時の生ペイロード保持制約**: `backend=None`（メモリ内 `HandleStore` のみ）の構成では、プロセス再起動後も `HandleDigest` サマリはチェックポイントから復元されるが、退避済みの生ペイロード本体は再読み込みできない（永続 `backend` 例: `FilesystemBackend` 未設定時に `inspect_handle` で生ペイロードへアクセスすると明示的エラーが返る）。
+- **`OutputContract` の網羅性制約（v0.5 `VH3`）**: `output_contract` を明示指定した場合、スロット充足・検証 PASS でもプロンプト要求の出力項目や派生計算値がテンプレートから漏れていると最終 LLM 省略時に欠落する（`VH3` で `15/15` 欠落）。全要求フィールドを契約に含めること。
+- **連続異 SHA `edit` と衝突判定（v0.5 `T5`）**: `IdempotentWriteGuard` は同一ファイルへの別 SHA 書換えを厳格に検出するため、正当な連続編集でも `conflicting_writes_count=1` となる場合がある（`T5 terra t2/t4`）。
+- **段階昇格の実機発火未観測・本文内算術誤り**: v0.5 全サイクルの `luna_to_terra` 本検証 22 ラン（sanity 含め 24 ラン）では `escalated=0`（ロールバック経路はオフライン単体テストで検証済み）。また、ユニットテストが検証しない本文内の算術誤り（`T5 luna t4`: `tenant_beta=40` / `total=65` vs 正解 `31` / `56`）はランタイム昇格の検知対象外である。
 - **シークレット管理**: ライブ実行スクリプトは `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENROUTER_API_KEY` をメモリ内のみへ読み込み、ログや結果ファイルへ一切出力しない。
 
 ---
@@ -171,7 +185,7 @@ print(mw.stats)
 ## 6. テスト実行
 
 ```powershell
-# 全ユニット・統合テスト（Wave 1 実測: 93 passed）
+# 全ユニット・統合テスト（v0.5 凍結時実測: 134 passed）
 .\.venv\Scripts\python.exe -m pytest -v
 
 # 個別テストモジュール
@@ -179,6 +193,10 @@ print(mw.stats)
 .\.venv\Scripts\python.exe -m pytest tests/test_handles_and_eag.py -v
 .\.venv\Scripts\python.exe -m pytest tests/test_abi_and_epochs.py -v
 .\.venv\Scripts\python.exe -m pytest tests/test_multi_agent_and_integration.py -v
+.\.venv\Scripts\python.exe -m pytest tests/test_repro_middleware_and_agent_concurrency.py -v
+.\.venv\Scripts\python.exe -m pytest tests/test_semantic_scoring.py -v
+.\.venv\Scripts\python.exe -m pytest tests/test_v05_futures_and_evidence.py -v
+.\.venv\Scripts\python.exe -m pytest tests/test_v05_scheduler_speculation_escalation.py -v
 ```
 
 > Windows 環境で `uv` が未承認の `.pyd` を拾わないよう、`pyproject.toml` では `requires-python = ">=3.13,<3.14"`・`uuid-utils==0.15.0`・`regex==2026.5.9` を固定している。テストは `.venv\Scripts\python.exe` から直接実行する。
@@ -197,4 +215,6 @@ print(mw.stats)
 | [`docs/06_v03_issue_audit_and_design.md`](docs/06_v03_issue_audit_and_design.md) | v0.3 課題監査・根本原因分析・設計仕様書 |
 | [`docs/07_strata_v03_empirical_report.md`](docs/07_strata_v03_empirical_report.md) | v0.3 実運用 6 モデル実証レポート（第 3 次検証 / 21 ラン） |
 | [`docs/08_v04_production_readiness_design.md`](docs/08_v04_production_readiness_design.md) | v0.4 本番投入設計・統計検証プロトコル（P1–P4・Greenfield/Brownfield） |
-| [`docs/09_strata_v04_production_validation_report.md`](docs/09_strata_v04_production_validation_report.md) | v0.4 プロダクション実証レポート（P1–P4 / 36 ラン・累計 124 ラン） |
+| [`docs/09_strata_v04_production_validation_report.md`](docs/09_strata_v04_production_validation_report.md) | v0.4 プロダクション実証レポート（P1–P4 / 36 ラン・v0.1–v0.4 累計 124 ラン） |
+| [`docs/10_gpt6_ab_measurement_and_fold_report.md`](docs/10_gpt6_ab_measurement_and_fold_report.md) | GPT-6（`gpt-6.1-terra` / `gpt-6-luna`）測定基盤修正 & 履歴圧縮検証（274 ラン / `$2.823192`） |
+| [`docs/11_strata_v05_architecture_and_empirical_report.md`](docs/11_strata_v05_architecture_and_empirical_report.md) | v0.5 アーキテクチャ統合 & 実測検証レポート（Cycle 1 / 2 / 封印 Holdout 3、192 ラン / `$2.631736`） |

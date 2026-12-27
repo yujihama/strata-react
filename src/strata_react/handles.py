@@ -632,6 +632,33 @@ class HandleStore:
             return True, _decode_envelope(loaded)
         return False, None
 
+    def allocate_next_handle_number(self) -> int:
+        """Reserve and return the next monotonically increasing handle number."""
+        self._counter += 1
+        return self._counter
+
+    def rehydrate_digests(self, digests: Iterable[HandleDigest]) -> None:
+        """Register checkpointed ``HandleDigest`` metadata without requiring raw bytes in RAM."""
+        for digest in digests:
+            hid = normalize_handle_id(digest.handle_id)
+            if not hid:
+                continue
+            if hid not in self._digests:
+                self._digests[hid] = digest
+                self._unique_bytes_stored += digest.byte_size
+            if digest.sha256:
+                self._sha_to_id.setdefault(digest.sha256, hid)
+            m = re.match(r"^h(\d+)$", hid)
+            if m:
+                num = int(m.group(1))
+                if num > self._counter:
+                    self._counter = num
+            prefix = f"handle://{hid}/"
+            if digest.uri.startswith(prefix):
+                alias = digest.uri[len(prefix) :]
+                if alias and "/" not in alias:
+                    self._register_label_alias(alias, hid)
+
     def put(
         self,
         content: Any,
@@ -647,11 +674,12 @@ class HandleStore:
 
         existing_id = self._sha_to_id.get(sha256)
         if existing_id is not None:
+            if existing_id not in self._raw:
+                self._raw[existing_id] = content
             self._register_label_alias(label, existing_id)
             return self._digests[existing_id]
 
-        self._counter += 1
-        handle_id = f"h{self._counter}"
+        handle_id = f"h{self.allocate_next_handle_number()}"
         resolved_kind = _detect_kind(content, uri=uri) if kind == "auto" else kind
         resolved_uri = uri
         if not resolved_uri:
@@ -694,6 +722,14 @@ class HandleStore:
         if found:
             self._raw[hid] = value
             return value
+        if hid in self._digests:
+            digest = self._digests[hid]
+            display = digest.handle_id if digest.handle_id.startswith("$") else f"${digest.handle_id}"
+            raise KeyError(
+                f"Handle {display} metadata was restored from checkpoint "
+                f"(kind={digest.kind}, {digest.byte_size}B, preview={digest.preview!r}), "
+                f"but raw payload bytes are unavailable without a persistent backend/load_fn."
+            )
         raise KeyError(self._format_unknown_handle_error(handle_id))
 
     def get_digest(self, handle_id: str) -> HandleDigest:

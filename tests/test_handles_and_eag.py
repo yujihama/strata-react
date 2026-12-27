@@ -1333,3 +1333,62 @@ async def test_v04_sub_1kb_schema_error_and_unresolved_ref_diagnostics() -> None
     assert "valid wave nodes=" in hints["bad_ref"]
     assert "handles=" in hints["bad_ref"]
     assert "$h1" in hints["bad_ref"]
+
+
+# ---------------------------------------------------------------------------
+# Restart / concurrency support helpers: allocate_next_handle_number & rehydrate_digests
+# ---------------------------------------------------------------------------
+
+
+def test_allocate_next_handle_number_and_rehydrate_digests() -> None:
+    # 1. Monotonic allocation avoids ID collisions across concurrent session views
+    backing = HandleStore()
+    assert backing.allocate_next_handle_number() == 1
+    assert backing.allocate_next_handle_number() == 2
+    d3 = backing.put({"step": 3}, label="s3")
+    assert d3.handle_id == "h3"
+
+    # 2. Rehydrate digests WITH persistent backend/load_fn -> reloads raw bytes cleanly
+    blob_store: dict[str, bytes] = {}
+    store_before = HandleStore(
+        persist_fn=lambda path, data: blob_store.__setitem__(path, data),
+        load_fn=lambda path: blob_store.get(path),
+    )
+    orig_1 = store_before.put({"k": "alpha"}, label="alpha_node")
+    orig_2 = store_before.put("line1\nline2\nline3", label="logs_node")
+    saved_digests = store_before.list_digests()
+
+    store_restarted = HandleStore(
+        persist_fn=lambda path, data: blob_store.__setitem__(path, data),
+        load_fn=lambda path: blob_store.get(path),
+    )
+    store_restarted.rehydrate_digests(saved_digests)
+    assert store_restarted.all_ids() == ["h1", "h2"]
+    assert store_restarted.has("$alpha_node")
+    assert store_restarted.get_raw("$h1") == {"k": "alpha"}
+    assert store_restarted.get_raw("$logs_node") == "line1\nline2\nline3"
+    # New puts advance strictly past h2 (never overwriting pre-restart handles)
+    post_d = store_restarted.put({"k": "beta"}, label="beta_node")
+    assert post_d.handle_id == "h3"
+    assert store_restarted.get_raw("$h1") == {"k": "alpha"}
+
+    # Repeated rehydration does not double-count offloaded bytes
+    bytes_before = store_restarted.raw_bytes_offloaded
+    store_restarted.rehydrate_digests(saved_digests)
+    assert store_restarted.raw_bytes_offloaded == bytes_before
+
+    # 3. Rehydrate digests WITHOUT persistent backend -> explicit actionable KeyError
+    ephemeral_store = HandleStore()
+    ephemeral_store.rehydrate_digests(saved_digests)
+    assert ephemeral_store.get_digest("$h1") == orig_1
+    with pytest.raises(KeyError) as exc_info:
+        ephemeral_store.get_raw("$h1")
+    err_msg = str(exc_info.value)
+    assert "checkpoint" in err_msg.lower()
+    assert "preview=" in err_msg
+    assert "persistent backend" in err_msg.lower()
+    assert ephemeral_store.put("fresh_after_restart").handle_id == "h3"
+    assert ephemeral_store.get_digest("$h2") == orig_2
+    # Dedup hit with raw content in hand repopulates RAM without duplicating handle ID
+    assert ephemeral_store.put({"k": "alpha"}).handle_id == "h1"
+    assert ephemeral_store.get_raw("$h1") == {"k": "alpha"}
