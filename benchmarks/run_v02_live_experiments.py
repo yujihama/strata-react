@@ -219,6 +219,7 @@ def execute_v02_experiment(
                     role_capsules=spec.subagent_roles or None,
                     max_turns=max_turns,
                     include_cache_control=(provider == "anthropic"),
+                    enable_epoch_folding=True,  # default when these runs were recorded
                 )
                 hs = getattr(agent, "strata_handle_store", None)
                 ctx_mgr = getattr(agent, "strata_context", None)

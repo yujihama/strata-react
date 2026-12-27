@@ -94,6 +94,18 @@ agent = create_strata_agent(
 )
 ```
 
+#### 履歴圧縮の既定値
+
+`enable_epoch_folding="auto"`（既定値）では、`gpt-6.1-terra` と `gpt-6-luna` の履歴圧縮を行いません。[実 API の比較](research/efficiency-v05/README.md) で、圧縮しないほうが1正答あたりの費用が低かったためです。他のモデルでは従来どおり圧縮します。
+
+| 設定 | 動作 |
+|---|---|
+| `enable_epoch_folding="auto"` | 上記2モデルでは、文脈が `max_context_tokens`（既定 110,000）に達したときだけ圧縮 |
+| `enable_epoch_folding=True` | モデルによらず費用計算に基づいて圧縮 |
+| `enable_epoch_folding=False` | 上限に達しても圧縮しない |
+
+比較した課題の1回の入力は最大約16,000トークンです。それより長い対話では圧縮が有利になる可能性があり、[試算](experiments_v05/track3_folding_physics/ANALYSIS.md) では16〜32ターンの Terra で費用が下がっています。`StrataMiddleware` は圧縮の処理が異なるため、既定値を変えていません。v0.5.1 の計測はこの変更前の [`cca2f1d`](https://github.com/yujihama/strata-react/tree/cca2f1dde510bb6033dba4a0d34543dd4ea120ff) で行いました。
+
 ### 2.2 Brownfield: `StrataMiddleware`（v0.5.1）
 
 ```python

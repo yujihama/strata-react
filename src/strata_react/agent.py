@@ -40,6 +40,7 @@ from strata_react.epochs import (
     StratifiedContextManager,
     _serialize_message,
     count_tokens,
+    resolve_epoch_folding_policy,
     strip_bound_reasoning_blocks,
 )
 from strata_react.handles import HandleStore, looks_like_error, normalize_handle_id
@@ -928,7 +929,7 @@ def create_strata_agent(
     enable_handles: bool = True,
     enable_eag: bool = True,
     enable_constant_abi: bool = True,
-    enable_epoch_folding: bool = True,
+    enable_epoch_folding: bool | Literal["auto"] = "auto",
     enable_prefix_subagents: bool = True,
     enable_fast_path: bool = True,
     *,
@@ -972,6 +973,7 @@ def create_strata_agent(
     deduplicate_identical_mutations: bool = True,
     suppress_fold_on_verify_pass: bool = True,
     output_contract: OutputContract | None = None,
+    max_context_tokens: int | None = 110_000,
 ) -> CompiledStateGraph:
     """Create a STRATA-ReAct LangGraph agent compatible with ``deepagents``.
 
@@ -981,6 +983,9 @@ def create_strata_agent(
     - ``enable_eag``: Concurrent guarded DAG execution vs. serialized unguarded calls.
     - ``enable_constant_abi``: Constant 3-tool ABI vs. eager bound domain schemas.
     - ``enable_epoch_folding``: Append-only Tier-1 epoch folding vs. monotonic Tier 2.
+      ``"auto"`` turns it off for GPT-6.1 Terra and GPT-6 Luna, except that history is
+      still folded once the context reaches ``max_context_tokens`` (``None`` disables this
+      limit). ``True`` and ``False`` are unconditional.
     - ``enable_prefix_subagents``: Shared Tier-0/1 subagent forks vs. cold-cache prose.
     - ``enable_fast_path``: Direct Turn-1 answer return with zero framing/fold overhead.
     """
@@ -1099,6 +1104,15 @@ def create_strata_agent(
         tool_sig_dir = ""
 
     eff_provider_or_model = provider_or_model or _infer_model_name(model)
+    if max_context_tokens is not None and max_context_tokens <= 0:
+        raise ValueError("max_context_tokens must be > 0 or None")
+    epoch_folding_setting = enable_epoch_folding
+    enable_epoch_folding = resolve_epoch_folding_policy(eff_provider_or_model, epoch_folding_setting)
+    # Only "auto" folds at the context limit; an explicit False never folds.
+    context_fold_limit = (
+        max_context_tokens if epoch_folding_setting == "auto" and not enable_epoch_folding else None
+    )
+    min_context_fold_tokens = max(min_tier2_tokens_for_auto_fold, max_checkpoint_tokens)
 
     def _new_context() -> StratifiedContextManager:
         return StratifiedContextManager(
@@ -1275,6 +1289,7 @@ def create_strata_agent(
                     "enable_eag": enable_eag,
                     "enable_constant_abi": enable_constant_abi,
                     "enable_epoch_folding": enable_epoch_folding,
+                    "epoch_folding_setting": epoch_folding_setting,
                     "enable_prefix_subagents": enable_prefix_subagents,
                     "enable_fast_path": enable_fast_path,
                     "enable_continuous_dag": enable_continuous_dag,
@@ -1388,7 +1403,12 @@ def create_strata_agent(
             and bool(tc["args"].get("fold_epoch_on_success", False))
             for tc in tool_calls
         )
-        if enable_epoch_folding and not will_force_fold and len(ctx.tier2_messages) >= 2:
+        over_context_limit = (
+            context_fold_limit is not None and ctx.total_tokens() >= context_fold_limit
+        )
+        if len(ctx.tier2_messages) >= 2 and (
+            over_context_limit or (enable_epoch_folding and not will_force_fold)
+        ):
             prior_subgoal = (
                 kernel_abi.todo_tracker.completed_subgoals[-1]
                 if kernel_abi.todo_tracker.completed_subgoals
@@ -1416,6 +1436,16 @@ def create_strata_agent(
                     "shifted_tokens": inflight_toks,
                     "prior_tier1_tokens": ctx.tier1_tokens(),
                 }
+            # Skip limit folds that would free too little, e.g. when the prompt itself is
+            # over the limit. Drop the latest tool group only if it holds the bulk.
+            limit_keep_tail = (
+                over_context_limit and int(acct["droppable_tokens"]) >= min_context_fold_tokens
+            )
+            limit_drop_all = (
+                over_context_limit
+                and not limit_keep_tail
+                and int(acct["tier2_tokens_before"]) >= min_context_fold_tokens
+            )
             extracted_auto_handles = ctx.extract_handle_ids_from_tier2()
             auto_facts = _build_fold_verified_facts(
                 runtime_box.get("original_goal", ""),
@@ -1428,10 +1458,11 @@ def create_strata_agent(
                 verified_facts=auto_facts or None,
                 active_handles=extracted_auto_handles or None,
                 next_objective=prior_next,
-                force=False,
+                force=limit_drop_all,
                 expected_remaining_turns=fold_expected_remaining_turns,
                 inflight_extra_tokens=inflight_toks,
-            )
+                bypass_gate=limit_keep_tail,
+            ) if enable_epoch_folding or limit_keep_tail or limit_drop_all else None
             if inflight_ai is not None:
                 if cp_auto is not None:
                     # Strip signed thinking blocks across fold prefix mutations so
@@ -1447,11 +1478,14 @@ def create_strata_agent(
                     {
                         "epoch_id": cp_auto.epoch_id,
                         "turn": int(state.get("turn_count") or 0),
-                        "forced": False,
+                        "forced": limit_drop_all,
+                        **({"context_limit": True} if over_context_limit else {}),
                         "tier2_tokens_before": int(acct["tier2_tokens_before"]),
-                        "dropped_tokens": int(acct["droppable_tokens"]),
-                        "retained_tail_tokens": int(acct["retained_tail_tokens"]),
-                        "shifted_tokens": int(acct["shifted_tokens"]),
+                        "dropped_tokens": int(
+                            acct["tier2_tokens_before" if limit_drop_all else "droppable_tokens"]
+                        ),
+                        "retained_tail_tokens": 0 if limit_drop_all else int(acct["retained_tail_tokens"]),
+                        "shifted_tokens": inflight_toks if limit_drop_all else int(acct["shifted_tokens"]),
                         "prior_tier1_tokens": int(acct["prior_tier1_tokens"]),
                         "checkpoint_tokens": count_tokens(
                             cp_auto.render_immutable_block(), encoding_name
@@ -1689,6 +1723,7 @@ def create_strata_agent(
         "enable_eag": enable_eag,
         "enable_constant_abi": enable_constant_abi,
         "enable_epoch_folding": enable_epoch_folding,
+        "epoch_folding_setting": epoch_folding_setting,
         "enable_prefix_subagents": enable_prefix_subagents,
         "enable_fast_path": enable_fast_path,
         "enable_continuous_dag": enable_continuous_dag,

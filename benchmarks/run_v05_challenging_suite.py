@@ -519,6 +519,7 @@ async def main() -> None:
                 def _build(model: Any, backend: Any, rec: LiveTraceRecorder):
                     rm = {"explorer": _make_model("openai_direct", "gpt-6-luna", rec, max_tokens=1536), "verifier": _make_model("openai_direct", "gpt-6-luna", rec, max_tokens=1536)} if v05_flag else None
                     ag = create_strata_agent(
+                        enable_epoch_folding=True,  # default when these runs were recorded
                         model=model,
                         tools=sp.tools,
                         backend=backend,
@@ -550,7 +551,7 @@ async def main() -> None:
             with tempfile.TemporaryDirectory() as td:
                 spec = build_v5_2_skewed_telemetry_and_fx(Path(td), seed=7)
                 if kind == "strata_v05":
-                    b_fn = lambda m, b, _r, sp=spec: (create_strata_agent(model=m, tools=sp.tools, backend=b, max_turns=14), None)
+                    b_fn = lambda m, b, _r, sp=spec: (create_strata_agent(model=m, tools=sp.tools, backend=b, enable_epoch_folding=True, max_turns=14), None)
                 else:
                     b_fn = lambda m, b, _r, sp=spec: (create_deep_agent(model=m, tools=sp.tools, backend=b), None)
                 rec = await _run_graph_agent(run_id=rid, workload_id=spec.workload_id, architecture=kind, provider=prov, model_name=mn, spec=spec, agent_builder=b_fn, recursion_limit=30)
@@ -577,7 +578,7 @@ async def main() -> None:
         with tempfile.TemporaryDirectory() as td:
             spec = build_v5_5_multishard_marathon(Path(td))
             if kind == "strata_v05":
-                b_fn = lambda m, b, _r, sp=spec: (create_strata_agent(model=m, tools=sp.tools, backend=b, max_turns=18), None)
+                b_fn = lambda m, b, _r, sp=spec: (create_strata_agent(model=m, tools=sp.tools, backend=b, enable_epoch_folding=True, max_turns=18), None)
             else:
                 b_fn = lambda m, b, _r, sp=spec: (create_deep_agent(model=m, tools=sp.tools, backend=b), None)
             rec = await _run_graph_agent(run_id=rid, workload_id=spec.workload_id, architecture=kind, provider=prov, model_name=mn, spec=spec, agent_builder=b_fn, recursion_limit=36)

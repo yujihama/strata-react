@@ -14,6 +14,7 @@ from strata_react.epochs import (
     build_structured_checkpoint,
     count_tokens,
     is_post_verify_pass_clean,
+    resolve_epoch_folding_policy,
     strip_bound_reasoning_blocks,
 )
 from strata_react.handles import HandleStore, safe_ast_eval

@@ -1,8 +1,8 @@
 {
   "version": "0.5.1",
   "generated_at_utc": "2026-12-27T03:39:48Z",
-  "file_count": 30,
-  "total_bytes": 1509628,
+  "file_count": 31,
+  "total_bytes": 1518587,
   "kernel_abi": {
     "bytes": 2162,
     "sha256": "7c7acbeb8013dfcf0ca86efc13c521292291ed567bcc2240aa6ee56b48294dbf"
@@ -11,8 +11,8 @@
   "v05_snapshot_sha256": "2203832569534a2bbfddb4faef9e373004b9a0d95d23f55f4262496c5271871f",
   "files": {
     "README.md": {
-      "bytes": 16244,
-      "sha256": "e05d44e312041c8bc9bf8010d3719bd16b71b169fdd2f7241d60ba02b177a4c7"
+      "bytes": 17459,
+      "sha256": "abc7f7939dabbd2323e81f938b6212902db51ca11157b0f5d8f1e1d6131bf806"
     },
     "benchmarks/live_models.py": {
       "bytes": 88999,
@@ -31,8 +31,8 @@
       "sha256": "d84e8cb73b88c589a4d9ad5d2b486c884565fc109257fce2a58a29df4d184194"
     },
     "benchmarks/run_v051_sol_and_improvements.py": {
-      "bytes": 59821,
-      "sha256": "86940d400da21aa12885bd33efc599732c65e5547718ab8f7123183a4bdfad3c"
+      "bytes": 60067,
+      "sha256": "3415fb7916ee97ae23d492c42b47ff56a30db01643dd32eb648b587ccdc6785b"
     },
     "docs/11_strata_v051_improvements_and_gpt62_sol_report.md": {
       "bytes": 14450,
@@ -43,24 +43,24 @@
       "sha256": "2ce7dd2a0e0966daef115e89bdc84687908a303ef8e1795ccce8fc887bc7e15f"
     },
     "src/strata_react/__init__.py": {
-      "bytes": 2133,
-      "sha256": "629e1e0c1845ab4383048193e14c739e7bea2fb58822edbe1199fd449aa729c8"
+      "bytes": 2167,
+      "sha256": "a474ba13edd3a66ff7a020cdce112019f4dce95e0e2b9af245f1cdd40e29dd68"
     },
     "src/strata_react/abi.py": {
       "bytes": 28709,
       "sha256": "7d6f967ee8db3f989c6bc0adf096174ac37d4f5f77cef36baa9082137c89b4a7"
     },
     "src/strata_react/agent.py": {
-      "bytes": 68033,
-      "sha256": "fb41ca79ab809b930c1412b3768887e3306e60a6c86f5f342e2345bf6289d6ae"
+      "bytes": 70147,
+      "sha256": "83f499a1135069df0527caba173a1772cbbf3c371a1e2aff0e1823a73df43d72"
     },
     "src/strata_react/eag.py": {
       "bytes": 49341,
       "sha256": "ed8b627566472b5298d225dea2fc23cfda541701797c5212cf7d091d0d193efc"
     },
     "src/strata_react/epochs.py": {
-      "bytes": 61648,
-      "sha256": "6ea19b6329918afec32301f835b6595f8ecd848fdb2c856289e5936479c244bb"
+      "bytes": 62607,
+      "sha256": "66a02db52d9b7c867c9295f574339a4bb4af13c6326f7571b2d6736a3c537255"
     },
     "src/strata_react/handles.py": {
       "bytes": 82139,
@@ -89,6 +89,10 @@
     "tests/test_abi_and_epochs.py": {
       "bytes": 42944,
       "sha256": "e5d6bd1bcf23a050dcd51f32b84dfb86507b3e23c707b33cbf9a639e76152f95"
+    },
+    "tests/test_epoch_folding_policy.py": {
+      "bytes": 4391,
+      "sha256": "688ad28e40d0e9bc9998c0f58ab9e083ab4d4c17eb2780b886fc0628e4fd9675"
     },
     "tests/test_handles_and_eag.py": {
       "bytes": 48311,
