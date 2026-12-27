@@ -150,6 +150,7 @@ class TaskScheduleEvent:
     turns_used: int = 0
     invoked_llm: bool = False
     auto_committed_turn1: bool = False
+    escalated: bool = False
     overlay_outcome: str | None = None
 
 
@@ -169,6 +170,8 @@ class SchedulerMetrics:
     hedge_cancellations: list[str] = field(default_factory=list)
     short_circuited_tasks: list[str] = field(default_factory=list)
     auto_committed_tasks: list[str] = field(default_factory=list)
+    escalated_task_ids: list[str] = field(default_factory=list)
+    slack_spec_decisions: list[dict[str, Any]] = field(default_factory=list)
     llm_tasks_launched: int = 0
     llm_tasks_completed: int = 0
     events: list[TaskScheduleEvent] = field(default_factory=list)
@@ -1050,6 +1053,12 @@ class PrefixCoherentSubagentPool:
         catalog_handle_id: str = "h_tool_catalog",
         overlay_factory: Callable[[str], Any] | None = None,
         prompt_cache_key_prefix: str | None = None,
+        # v0.5.1 COW-staggered cross-model cascade & runtime slack gate:
+        cascade_strong_model: BaseChatModel | None = None,
+        cascade_strong_model_name: str | None = None,
+        cascade_cost_ratio_min: float = 5.0,
+        cascade_on_statuses: tuple[str, ...] = ("failed", "partial", "surprise"),
+        slack_spec_policy: Any | None = None,
     ) -> None:
         if max_concurrency is not None and max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1 or None")
@@ -1090,11 +1099,17 @@ class PrefixCoherentSubagentPool:
         self._catalog_handle_id = str(catalog_handle_id or "h_tool_catalog")
         self._overlay_factory = overlay_factory
         self._prompt_cache_key_prefix = prompt_cache_key_prefix
+        self._cascade_strong_model = cascade_strong_model
+        self._cascade_strong_model_name = cascade_strong_model_name
+        self._cascade_cost_ratio_min = float(cascade_cost_ratio_min)
+        self._cascade_on_statuses = tuple(cascade_on_statuses)
+        self._slack_spec_policy = slack_spec_policy
 
         self._wave_counter = 0
         self._bound_cache: dict[int, Any] = {}
         self.last_metrics: SchedulerMetrics | None = None
         self.last_commit_decisions: dict[str, AutoCommitDecision] = {}
+        self._active_slack_decisions: list[dict[str, Any]] | None = None
 
     def update_parent_context(self, parent_context: StratifiedContextManager) -> None:
         """Bind a new parent ``StratifiedContextManager`` (e.g. for a fresh graph run)."""
@@ -1180,13 +1195,115 @@ class PrefixCoherentSubagentPool:
         breakpoints = ["system"] if self._include_cache_control else []
         return messages, cold_system_prompt, serialized_msgs, breakpoints, 0
 
-    def _bound_model_for_role(self, role: str) -> tuple[Any, str]:
-        model, model_name = self.get_role_model(role)
+    def _bound_model_instance(self, model: BaseChatModel) -> Any:
         cache_key = id(model)
         if cache_key not in self._bound_cache:
             tools = self._raw_tools if self._raw_tools is not None else self._kernel_abi.tools
             self._bound_cache[cache_key] = model.bind_tools(list(tools)) if tools else model
-        return self._bound_cache[cache_key], model_name
+        return self._bound_cache[cache_key]
+
+    def _bound_model_for_role(self, role: str) -> tuple[Any, str]:
+        model, model_name = self.get_role_model(role)
+        return self._bound_model_instance(model), model_name
+
+    def _cascade_strong_target(self) -> tuple[BaseChatModel, str] | None:
+        if self._cascade_strong_model is None:
+            return None
+        name = self._cascade_strong_model_name or _infer_model_name(self._cascade_strong_model)
+        return self._cascade_strong_model, name
+
+    def _can_cascade_escalate(self, cheap_model: BaseChatModel, cheap_model_name: str) -> bool:
+        target = self._cascade_strong_target()
+        if target is None:
+            return False
+        strong_model, strong_name = target
+        if cheap_model is strong_model or cheap_model_name == strong_name:
+            return False
+        try:
+            from strata_react.physics import resolve_provider_economics
+
+            cheap_econ = resolve_provider_economics(cheap_model_name)
+            strong_econ = resolve_provider_economics(strong_name)
+        except Exception:
+            return False
+        if cheap_econ.input_price_per_m <= 0.0:
+            return False
+        ratio = strong_econ.input_price_per_m / cheap_econ.input_price_per_m
+        return ratio >= self._cascade_cost_ratio_min
+
+    def should_launch_speculative_dependent(
+        self,
+        task_id: str,
+        *,
+        estimated_dep_ms: float,
+        estimated_sibling_remaining_ms: float,
+        active_running_count: int = 0,
+        estimated_verify_ms: float = 0.0,
+        estimated_lead_ms: float | None = None,
+        hit_rate: float = 0.75,
+        miss_extra_ms: float | None = None,
+        verify_cost_usd: float = 0.0,
+        available_slots: int | None = None,
+    ) -> dict[str, Any]:
+        """Evaluate whether a speculative dependent should launch under live slack & slots."""
+        if available_slots is not None:
+            free_slots = max(0, int(available_slots))
+        elif self._max_concurrency is not None:
+            free_slots = max(0, self._max_concurrency - int(active_running_count))
+        else:
+            free_slots = 999
+
+        lead_ms = estimated_dep_ms * 0.5 if estimated_lead_ms is None else estimated_lead_ms
+        if self._slack_spec_policy is None:
+            slack = float(estimated_sibling_remaining_ms) - (
+                float(estimated_dep_ms) + float(estimated_verify_ms)
+            )
+            record: dict[str, Any] = {
+                "task_id": task_id,
+                "allow": False,
+                "reason": "policy_disabled",
+                "slack_ms": slack,
+                "gain_hit_ms": 0.0,
+                "penalty_miss_ms": 0.0,
+                "ev_wall_ms": 0.0,
+                "ev_util_ms": 0.0,
+                "free_slots": free_slots,
+            }
+        else:
+            dec = self._slack_spec_policy.evaluate(
+                est_other_ms=float(estimated_sibling_remaining_ms),
+                est_patch_ms=float(estimated_dep_ms),
+                est_verify_ms=float(estimated_verify_ms),
+                est_lead_ms=float(lead_ms),
+                p_hit=float(hit_rate),
+                free_slots=free_slots,
+                miss_extra_ms=miss_extra_ms,
+                verify_cost_usd=float(verify_cost_usd),
+            )
+            allow = bool(
+                getattr(
+                    dec,
+                    "should_speculate",
+                    getattr(dec, "allow", False),
+                )
+            )
+            record = {
+                "task_id": task_id,
+                "allow": allow,
+                "reason": str(getattr(dec, "reason", "")),
+                "slack_ms": float(getattr(dec, "slack_ms", 0.0)),
+                "gain_hit_ms": float(getattr(dec, "gain_hit_ms", 0.0)),
+                "penalty_miss_ms": float(getattr(dec, "penalty_miss_ms", 0.0)),
+                "ev_wall_ms": float(getattr(dec, "ev_wall_ms", 0.0)),
+                "ev_util_ms": float(getattr(dec, "ev_util_ms", 0.0)),
+                "free_slots": free_slots,
+            }
+
+        if self._active_slack_decisions is not None:
+            self._active_slack_decisions.append(record)
+        elif self.last_metrics is not None:
+            self.last_metrics.slack_spec_decisions.append(record)
+        return record
 
     def _bound_model(self) -> Any:
         bound, _ = self._bound_model_for_role("")
@@ -1326,14 +1443,19 @@ class PrefixCoherentSubagentPool:
                 text = f"{text} [{hlist}]"
         return truncate_to_tokens(text, self._max_digest_tokens, encoding)
 
-    async def _run_single_subagent_internal(
+    async def _run_subagent_attempt(
         self,
         task: SubagentTaskSpec,
+        model: BaseChatModel,
+        model_name: str,
         wave_num: int,
         synthesis_mode: str,
         wire_recorder: Callable[[dict[str, Any]], Any] | None,
         parent_config: Mapping[str, Any] | None = None,
-    ) -> tuple[SubagentContractEnvelope, int, str, bool, Any]:
+        *,
+        overlay_label: str | None = None,
+        escalated_retry: bool = False,
+    ) -> tuple[SubagentContractEnvelope, int, bool, Any, bool]:
         t0 = time.perf_counter()
         capsule = self.get_role_capsule(task.role)
         input_digests, missing = self._resolve_input_handles(task.input_handles)
@@ -1390,15 +1512,16 @@ class PrefixCoherentSubagentPool:
                 )
             cold_messages.append(HumanMessage(content="\n".join(user_lines)))
 
-        bound, model_name = self._bound_model_for_role(task.role)
+        bound = self._bound_model_instance(model)
         tools_json = self._tools_json_for_wire()
         produced_handles: dict[str, HandleDigest] = {}
         last_observation = ""
+        unresolved_guard = False
         max_turns = max(1, int(task.max_turns))
         turns_used = 0
         overlay: Any = None
         if self._overlay_factory is not None:
-            overlay = self._overlay_factory(task.task_id)
+            overlay = self._overlay_factory(overlay_label or task.task_id)
 
         try:
             for turn in range(1, max_turns + 1):
@@ -1427,7 +1550,10 @@ class PrefixCoherentSubagentPool:
                 pool_cache_key: str | None = None
                 if self._prompt_cache_key_prefix:
                     pool_cache_key = f"{self._prompt_cache_key_prefix}_{model_name}"
-                elif self._role_models and base_configurable.get("strata_prompt_cache_key"):
+                elif (
+                    (self._role_models or self._cascade_strong_model is not None)
+                    and base_configurable.get("strata_prompt_cache_key")
+                ):
                     pool_cache_key = f"{base_configurable['strata_prompt_cache_key']}_{model_name}"
                 base_configurable.update(
                     {
@@ -1437,6 +1563,7 @@ class PrefixCoherentSubagentPool:
                         "strata_tier_tag": f"subagent:{task.role}",
                         "strata_role": task.role,
                         "strata_model_name": model_name,
+                        "strata_served_model_name": model_name,
                         "strata_parent_agent_id": "root",
                         "strata_turn": turn,
                         "strata_pinned_prefix_tokens": pinned_toks,
@@ -1446,6 +1573,8 @@ class PrefixCoherentSubagentPool:
                         "strata_max_output_tokens": self._subagent_max_output_tokens,
                     }
                 )
+                if escalated_retry:
+                    base_configurable["strata_escalated_retry"] = True
                 if pool_cache_key:
                     base_configurable["strata_prompt_cache_key"] = pool_cache_key
                 if overlay is not None:
@@ -1462,6 +1591,7 @@ class PrefixCoherentSubagentPool:
                         "agent_id": task.task_id,
                         "role": task.role,
                         "model_name": model_name,
+                        "served_model_name": model_name,
                         "parallel_wave_id": wave_id,
                         "turn": turn,
                         "serialized_tools_json": tools_json,
@@ -1472,6 +1602,8 @@ class PrefixCoherentSubagentPool:
                         "pinned_prefix_tokens": pinned_toks,
                         "hedge_group": task.hedge_group,
                     }
+                    if escalated_retry:
+                        record["escalated_retry"] = True
                     if pool_cache_key:
                         record["pool_cache_key"] = pool_cache_key
                     rec_result = wire_recorder(record)
@@ -1494,7 +1626,7 @@ class PrefixCoherentSubagentPool:
                         confidence=confidence,
                         wall_time_ms=(time.perf_counter() - t0) * 1000.0,
                     )
-                    return env, turns_used, model_name, False, overlay
+                    return env, turns_used, False, overlay, unresolved_guard
 
                 if child_ctx is not None:
                     child_ctx.append_tier2(response)
@@ -1518,6 +1650,7 @@ class PrefixCoherentSubagentPool:
                     executed_deps.update(deps)
                     if rep is not None:
                         reports.append(rep)
+                        unresolved_guard = rep.tripped_guard is not None
                     tool_msg = ToolMessage(content=obs, name=tc_name, tool_call_id=tc_id)
                     if child_ctx is not None:
                         child_ctx.append_tier2(tool_msg)
@@ -1552,7 +1685,7 @@ class PrefixCoherentSubagentPool:
                             confidence=decision.confidence,
                             wall_time_ms=(time.perf_counter() - t0) * 1000.0,
                         )
-                        return env, turns_used, model_name, True, overlay
+                        return env, turns_used, True, overlay, False
 
             fallback_text = (
                 f"max_turns={max_turns} reached. {last_observation}"
@@ -1567,7 +1700,7 @@ class PrefixCoherentSubagentPool:
                 confidence=0.4,
                 wall_time_ms=(time.perf_counter() - t0) * 1000.0,
             )
-            return env, turns_used, model_name, False, overlay
+            return env, turns_used, False, overlay, unresolved_guard
         except asyncio.CancelledError:
             if overlay is not None:
                 await _call_overlay_method(overlay, "rollback")
@@ -1590,7 +1723,157 @@ class PrefixCoherentSubagentPool:
                 confidence=0.0,
                 wall_time_ms=(time.perf_counter() - t0) * 1000.0,
             )
-            return env, turns_used, model_name, False, overlay
+            return env, turns_used, False, overlay, unresolved_guard
+
+    def _build_escalated_task(
+        self,
+        task: SubagentTaskSpec,
+        prior_env: SubagentContractEnvelope,
+        reason: str,
+    ) -> SubagentTaskSpec:
+        note = f"\n(Escalated retry after prior attempt {reason}: {prior_env.digest})"
+        patched = SubagentTaskSpec(
+            task_id=task.task_id,
+            role=task.role,
+            objective=f"{task.objective.strip()}{note}",
+            input_handles=list(task.input_handles),
+            max_turns=task.max_turns,
+            hedge_group=task.hedge_group,
+        )
+        deps = getattr(task, "_depends_on", None)
+        if deps:
+            object.__setattr__(patched, "_depends_on", list(deps))
+        explicit_ac = getattr(task, "_auto_commit_eligible", None)
+        if explicit_ac is not None:
+            object.__setattr__(patched, "_auto_commit_eligible", explicit_ac)
+        return patched
+
+    async def _run_single_subagent_internal(
+        self,
+        task: SubagentTaskSpec,
+        wave_num: int,
+        synthesis_mode: str,
+        wire_recorder: Callable[[dict[str, Any]], Any] | None,
+        parent_config: Mapping[str, Any] | None = None,
+    ) -> tuple[SubagentContractEnvelope, int, str, bool, Any, bool]:
+        cheap_model, cheap_name = self.get_role_model(task.role)
+        env, turns_used, auto_committed, overlay, unresolved_guard = (
+            await self._run_subagent_attempt(
+                task=task,
+                model=cheap_model,
+                model_name=cheap_name,
+                wave_num=wave_num,
+                synthesis_mode=synthesis_mode,
+                wire_recorder=wire_recorder,
+                parent_config=parent_config,
+                overlay_label=task.task_id,
+                escalated_retry=False,
+            )
+        )
+        needs_escalation = (
+            env.status in self._cascade_on_statuses or unresolved_guard
+        )
+        if needs_escalation and self._can_cascade_escalate(cheap_model, cheap_name):
+            if overlay is not None:
+                await _call_overlay_method(overlay, "rollback")
+            target = self._cascade_strong_target()
+            assert target is not None
+            strong_model, strong_name = target
+            reason = (
+                "guard_tripped"
+                if unresolved_guard and env.status not in self._cascade_on_statuses
+                else f"status={env.status}"
+            )
+            strong_task = self._build_escalated_task(task, env, reason)
+            s_env, s_turns, s_ac, s_overlay, _s_guard = await self._run_subagent_attempt(
+                task=strong_task,
+                model=strong_model,
+                model_name=strong_name,
+                wave_num=wave_num,
+                synthesis_mode=synthesis_mode,
+                wire_recorder=wire_recorder,
+                parent_config=parent_config,
+                overlay_label=f"{task.task_id}:strong",
+                escalated_retry=True,
+            )
+            return s_env, turns_used + s_turns, strong_name, s_ac, s_overlay, True
+        return env, turns_used, cheap_name, auto_committed, overlay, False
+
+    async def _commit_or_escalate_overlay(
+        self,
+        *,
+        task: SubagentTaskSpec,
+        env: SubagentContractEnvelope,
+        overlay: Any,
+        model_name: str,
+        escalated: bool,
+        wave_num: int,
+        synthesis_mode: str,
+        wire_recorder: Callable[[dict[str, Any]], Any] | None,
+        parent_config: Mapping[str, Any] | None,
+    ) -> tuple[SubagentContractEnvelope, str, bool, str, int]:
+        """Commit *overlay* on success; on conflict, rollback and optionally escalate once."""
+        ok, err = await _call_overlay_method(overlay, "commit")
+        if ok:
+            return env, model_name, escalated, "committed", 0
+
+        await _call_overlay_method(overlay, "rollback")
+        conflict_env = SubagentContractEnvelope(
+            task_id=task.task_id,
+            status="failed",
+            digest=truncate_to_tokens(
+                f"overlay_commit_conflict: {err}",
+                self._max_digest_tokens,
+                self._parent_context.encoding_name,
+            ),
+            output_handles=[],
+            confidence=0.0,
+            wall_time_ms=env.wall_time_ms,
+        )
+        cheap_model, _ = self.get_role_model(task.role)
+        if not escalated and self._can_cascade_escalate(cheap_model, model_name):
+            target = self._cascade_strong_target()
+            assert target is not None
+            strong_model, strong_name = target
+            strong_task = self._build_escalated_task(task, conflict_env, "overlay_commit_conflict")
+            s_env, s_turns, _s_ac, s_ov, _s_guard = await self._run_subagent_attempt(
+                task=strong_task,
+                model=strong_model,
+                model_name=strong_name,
+                wave_num=wave_num,
+                synthesis_mode=synthesis_mode,
+                wire_recorder=wire_recorder,
+                parent_config=parent_config,
+                overlay_label=f"{task.task_id}:strong",
+                escalated_retry=True,
+            )
+            if s_ov is not None:
+                if s_env.status == "ok":
+                    s_ok, s_err = await _call_overlay_method(s_ov, "commit")
+                    if not s_ok:
+                        await _call_overlay_method(s_ov, "rollback")
+                        return (
+                            SubagentContractEnvelope(
+                                task_id=task.task_id,
+                                status="failed",
+                                digest=truncate_to_tokens(
+                                    f"overlay_commit_conflict: {s_err}",
+                                    self._max_digest_tokens,
+                                    self._parent_context.encoding_name,
+                                ),
+                                output_handles=[],
+                                confidence=0.0,
+                                wall_time_ms=env.wall_time_ms + s_env.wall_time_ms,
+                            ),
+                            strong_name,
+                            True,
+                            "conflict_rolled_back",
+                            s_turns,
+                        )
+                    return s_env, strong_name, True, "committed", s_turns
+                await _call_overlay_method(s_ov, "rollback")
+            return s_env, strong_name, True, "rolled_back", s_turns
+        return conflict_env, model_name, escalated, "conflict_rolled_back", 0
 
     async def _run_single_subagent(
         self,
@@ -1600,7 +1883,7 @@ class PrefixCoherentSubagentPool:
         wire_recorder: Callable[[dict[str, Any]], Any] | None,
         parent_config: Mapping[str, Any] | None = None,
     ) -> SubagentContractEnvelope:
-        env, _turns, _mname, _ac, overlay = await self._run_single_subagent_internal(
+        env, _turns, mname, _ac, overlay, escalated = await self._run_single_subagent_internal(
             task=task,
             wave_num=wave_num,
             synthesis_mode=synthesis_mode,
@@ -1609,21 +1892,17 @@ class PrefixCoherentSubagentPool:
         )
         if overlay is not None:
             if env.status == "ok":
-                ok, err = await _call_overlay_method(overlay, "commit")
-                if not ok:
-                    await _call_overlay_method(overlay, "rollback")
-                    return SubagentContractEnvelope(
-                        task_id=env.task_id,
-                        status="failed",
-                        digest=truncate_to_tokens(
-                            f"overlay_commit_conflict: {err}",
-                            self._max_digest_tokens,
-                            self._parent_context.encoding_name,
-                        ),
-                        output_handles=[],
-                        confidence=0.0,
-                        wall_time_ms=env.wall_time_ms,
-                    )
+                env, _mname, _esc, _out, _eturns = await self._commit_or_escalate_overlay(
+                    task=task,
+                    env=env,
+                    overlay=overlay,
+                    model_name=mname,
+                    escalated=escalated,
+                    wave_num=wave_num,
+                    synthesis_mode=synthesis_mode,
+                    wire_recorder=wire_recorder,
+                    parent_config=parent_config,
+                )
             else:
                 await _call_overlay_method(overlay, "rollback")
         return env
@@ -1723,7 +2002,7 @@ class PrefixCoherentSubagentPool:
             tid: grp for grp, members in active_hedge_groups.items() for tid in members
         }
 
-        running: dict[str, asyncio.Task[tuple[SubagentContractEnvelope, int, str, bool, Any]]] = {
+        running: dict[str, asyncio.Task[tuple[SubagentContractEnvelope, int, str, bool, Any, bool]]] = {
             spec.task_id: asyncio.create_task(
                 self._run_single_subagent_internal(
                     spec,
@@ -1765,7 +2044,7 @@ class PrefixCoherentSubagentPool:
                             wall_time_ms=(time.perf_counter() - wave_start) * 1000.0,
                         )
                         continue
-                    env, _turns, _mname, _ac, ov = task_obj.result()
+                    env, _turns, mname, _ac, ov, escalated = task_obj.result()
                     if ov is not None:
                         overlays[tid] = ov
                     envelopes[tid] = env
@@ -1779,21 +2058,18 @@ class PrefixCoherentSubagentPool:
                         ok_candidates[grp].append(env)
                     elif grp is None and ov is not None:
                         if env.status == "ok":
-                            ok, err = await _call_overlay_method(ov, "commit")
-                            if not ok:
-                                await _call_overlay_method(ov, "rollback")
-                                envelopes[tid] = SubagentContractEnvelope(
-                                    task_id=tid,
-                                    status="failed",
-                                    digest=truncate_to_tokens(
-                                        f"overlay_commit_conflict: {err}",
-                                        self._max_digest_tokens,
-                                        self._parent_context.encoding_name,
-                                    ),
-                                    output_handles=[],
-                                    confidence=0.0,
-                                    wall_time_ms=env.wall_time_ms,
-                                )
+                            env, _mname, _esc, _out, _eturns = await self._commit_or_escalate_overlay(
+                                task=next(s for s in subwave_specs if s.task_id == tid),
+                                env=env,
+                                overlay=ov,
+                                model_name=mname,
+                                escalated=escalated,
+                                wave_num=wave_num,
+                                synthesis_mode=synthesis_mode,
+                                wire_recorder=wire_recorder,
+                                parent_config=parent_config,
+                            )
+                            envelopes[tid] = env
                         else:
                             await _call_overlay_method(ov, "rollback")
                         overlays.pop(tid, None)
@@ -1926,88 +2202,92 @@ class PrefixCoherentSubagentPool:
             peak_queue_depth=0,
         )
 
-        if not self._enable_continuous_dag:
-            all_envelopes: dict[str, SubagentContractEnvelope] = {}
-            completed_ids: set[str] = set()
-            remaining_specs = list(tasks)
-            while remaining_specs:
-                ready_raw = [
-                    spec
-                    for spec in remaining_specs
-                    if all(
-                        (
-                            all(m in completed_ids for m in active_hedge_groups[dep[6:]])
-                            if dep.startswith("hedge:")
-                            else (
-                                all(m in completed_ids for m in active_hedge_groups[dep])
-                                if dep in active_hedge_groups
-                                else dep in completed_ids
+        self._active_slack_decisions = metrics.slack_spec_decisions
+        try:
+            if not self._enable_continuous_dag:
+                all_envelopes: dict[str, SubagentContractEnvelope] = {}
+                completed_ids: set[str] = set()
+                remaining_specs = list(tasks)
+                while remaining_specs:
+                    ready_raw = [
+                        spec
+                        for spec in remaining_specs
+                        if all(
+                            (
+                                all(m in completed_ids for m in active_hedge_groups[dep[6:]])
+                                if dep.startswith("hedge:")
+                                else (
+                                    all(m in completed_ids for m in active_hedge_groups[dep])
+                                    if dep in active_hedge_groups
+                                    else dep in completed_ids
+                                )
                             )
+                            for dep in raw_dep_map[spec.task_id]
                         )
-                        for dep in raw_dep_map[spec.task_id]
+                    ]
+                    if not ready_raw:
+                        unresolved = [spec.task_id for spec in remaining_specs]
+                        raise ValueError(f"Cycle detected in delegate_wave tasks: {unresolved}")
+
+                    def _resolve_barrier(dep_tok: str) -> SubagentContractEnvelope:
+                        if dep_tok.startswith("hedge:"):
+                            return self._pick_fallback_envelope(
+                                [all_envelopes[m] for m in active_hedge_groups[dep_tok[6:]]],
+                                task_order,
+                            )
+                        if dep_tok in active_hedge_groups:
+                            return self._pick_fallback_envelope(
+                                [all_envelopes[m] for m in active_hedge_groups[dep_tok]],
+                                task_order,
+                            )
+                        return all_envelopes[dep_tok]
+
+                    prepared_specs = [
+                        self._prepare_spec_with_upstream(s, raw_dep_map[s.task_id], _resolve_barrier)
+                        for s in ready_raw
+                    ]
+                    self._wave_counter += 1
+                    sub_envs = await self._run_subwave(
+                        subwave_specs=prepared_specs,
+                        wave_num=self._wave_counter,
+                        task_order=task_order,
+                        synthesis_mode=synthesis_mode,
+                        wire_recorder=wire_recorder,
+                        parent_config=parent_config,
                     )
-                ]
-                if not ready_raw:
-                    unresolved = [spec.task_id for spec in remaining_specs]
-                    raise ValueError(f"Cycle detected in delegate_wave tasks: {unresolved}")
+                    all_envelopes.update(sub_envs)
+                    completed_ids.update(sub_envs.keys())
+                    remaining_specs = [
+                        spec for spec in remaining_specs if spec.task_id not in completed_ids
+                    ]
+                metrics.total_wall_ms = now_ms()
+                self.last_metrics = metrics
+                return [all_envelopes[spec.task_id] for spec in tasks], metrics
 
-                def _resolve_barrier(dep_tok: str) -> SubagentContractEnvelope:
-                    if dep_tok.startswith("hedge:"):
-                        return self._pick_fallback_envelope(
-                            [all_envelopes[m] for m in active_hedge_groups[dep_tok[6:]]],
-                            task_order,
-                        )
-                    if dep_tok in active_hedge_groups:
-                        return self._pick_fallback_envelope(
-                            [all_envelopes[m] for m in active_hedge_groups[dep_tok]],
-                            task_order,
-                        )
-                    return all_envelopes[dep_tok]
-
-                prepared_specs = [
-                    self._prepare_spec_with_upstream(s, raw_dep_map[s.task_id], _resolve_barrier)
-                    for s in ready_raw
-                ]
-                self._wave_counter += 1
-                sub_envs = await self._run_subwave(
-                    subwave_specs=prepared_specs,
-                    wave_num=self._wave_counter,
-                    task_order=task_order,
-                    synthesis_mode=synthesis_mode,
-                    wire_recorder=wire_recorder,
-                    parent_config=parent_config,
-                )
-                all_envelopes.update(sub_envs)
-                completed_ids.update(sub_envs.keys())
-                remaining_specs = [
-                    spec for spec in remaining_specs if spec.task_id not in completed_ids
-                ]
+            self._wave_counter = base_wave_num + max_lvl
+            envelopes = await self._run_continuous_dag(
+                tasks=tasks,
+                task_order=task_order,
+                spec_by_id=spec_by_id,
+                active_hedge_groups=active_hedge_groups,
+                task_to_group=task_to_group,
+                raw_dep_map=raw_dep_map,
+                dep_units_map=dep_units_map,
+                unit_dependents=unit_dependents,
+                topo_level=topo_level,
+                base_wave_num=base_wave_num,
+                features=features,
+                synthesis_mode=synthesis_mode,
+                wire_recorder=wire_recorder,
+                parent_config=parent_config,
+                metrics=metrics,
+                now_ms=now_ms,
+            )
             metrics.total_wall_ms = now_ms()
             self.last_metrics = metrics
-            return [all_envelopes[spec.task_id] for spec in tasks], metrics
-
-        self._wave_counter = base_wave_num + max_lvl
-        envelopes = await self._run_continuous_dag(
-            tasks=tasks,
-            task_order=task_order,
-            spec_by_id=spec_by_id,
-            active_hedge_groups=active_hedge_groups,
-            task_to_group=task_to_group,
-            raw_dep_map=raw_dep_map,
-            dep_units_map=dep_units_map,
-            unit_dependents=unit_dependents,
-            topo_level=topo_level,
-            base_wave_num=base_wave_num,
-            features=features,
-            synthesis_mode=synthesis_mode,
-            wire_recorder=wire_recorder,
-            parent_config=parent_config,
-            metrics=metrics,
-            now_ms=now_ms,
-        )
-        metrics.total_wall_ms = now_ms()
-        self.last_metrics = metrics
-        return envelopes, metrics
+            return envelopes, metrics
+        finally:
+            self._active_slack_decisions = None
 
     async def _run_continuous_dag(
         self,
@@ -2040,7 +2320,7 @@ class PrefixCoherentSubagentPool:
         cancelled_before_launch: set[str] = set()
 
         ready_heap: list[tuple[tuple[float, ...], int, str, float]] = []
-        running: dict[str, asyncio.Task[tuple[SubagentContractEnvelope, int, str, bool, Any]]] = {}
+        running: dict[str, asyncio.Task[tuple[SubagentContractEnvelope, int, str, bool, Any, bool]]] = {}
         meta_started: dict[str, tuple[float, float, tuple[float, ...]]] = {}
         cancelled_to_drain: list[asyncio.Task[Any]] = []
         events_by_tid: dict[str, TaskScheduleEvent] = {}
@@ -2319,7 +2599,7 @@ class PrefixCoherentSubagentPool:
                     for tid in list(running.keys())
                     if running[tid] in done_set
                 ]
-                resolved_batch: list[tuple[str, SubagentContractEnvelope, int, str, bool, Any, bool]] = []
+                resolved_batch: list[tuple[str, SubagentContractEnvelope, int, str, bool, Any, bool, bool]] = []
                 for tid, task_obj in done_items:
                     if task_obj.cancelled():
                         resolved_batch.append(
@@ -2338,11 +2618,14 @@ class PrefixCoherentSubagentPool:
                                 False,
                                 None,
                                 True,
+                                False,
                             )
                         )
                         continue
-                    env, turns_used, model_name, auto_committed, ov = task_obj.result()
-                    resolved_batch.append((tid, env, turns_used, model_name, auto_committed, ov, False))
+                    env, turns_used, model_name, auto_committed, ov, escalated = task_obj.result()
+                    resolved_batch.append(
+                        (tid, env, turns_used, model_name, auto_committed, ov, False, escalated)
+                    )
 
                 resolved_batch.sort(
                     key=lambda item: (
@@ -2353,7 +2636,16 @@ class PrefixCoherentSubagentPool:
                     )
                 )
 
-                for tid, env, turns_used, model_name, auto_committed, ov, was_cancelled in resolved_batch:
+                for (
+                    tid,
+                    env,
+                    turns_used,
+                    model_name,
+                    auto_committed,
+                    ov,
+                    was_cancelled,
+                    escalated,
+                ) in resolved_batch:
                     if tid in envelopes:
                         if ov is not None:
                             await _call_overlay_method(ov, "rollback")
@@ -2367,6 +2659,8 @@ class PrefixCoherentSubagentPool:
                         metrics.llm_tasks_completed += 1
                     if auto_committed:
                         metrics.auto_committed_tasks.append(tid)
+                    if escalated and tid not in metrics.escalated_task_ids:
+                        metrics.escalated_task_ids.append(tid)
 
                     if tid in task_to_group:
                         envelopes[tid] = env
@@ -2398,30 +2692,31 @@ class PrefixCoherentSubagentPool:
                                 turns_used=turns_used,
                                 invoked_llm=True,
                                 auto_committed_turn1=auto_committed,
+                                escalated=escalated,
                                 overlay_outcome=ov_outcome,
                             )
                         )
                     else:
                         if ov is not None:
                             if env.status == "ok":
-                                ok, err = await _call_overlay_method(ov, "commit")
-                                if not ok:
-                                    await _call_overlay_method(ov, "rollback")
-                                    env = SubagentContractEnvelope(
-                                        task_id=tid,
-                                        status="failed",
-                                        digest=truncate_to_tokens(
-                                            f"overlay_commit_conflict: {err}",
-                                            self._max_digest_tokens,
-                                            self._parent_context.encoding_name,
+                                env, model_name, escalated, ov_outcome, extra_turns = (
+                                    await self._commit_or_escalate_overlay(
+                                        task=self._prepare_spec_with_upstream(
+                                            spec_by_id[tid], raw_dep_map[tid], _resolve_dep_env
                                         ),
-                                        output_handles=[],
-                                        confidence=0.0,
-                                        wall_time_ms=env.wall_time_ms,
+                                        env=env,
+                                        overlay=ov,
+                                        model_name=model_name,
+                                        escalated=escalated,
+                                        wave_num=base_wave_num + topo_level[tid],
+                                        synthesis_mode=synthesis_mode,
+                                        wire_recorder=wire_recorder,
+                                        parent_config=parent_config,
                                     )
-                                    ov_outcome = "conflict_rolled_back"
-                                else:
-                                    ov_outcome = "committed"
+                                )
+                                turns_used += extra_turns
+                                if escalated and tid not in metrics.escalated_task_ids:
+                                    metrics.escalated_task_ids.append(tid)
                             else:
                                 await _call_overlay_method(ov, "rollback")
                                 ov_outcome = "rolled_back"
@@ -2443,6 +2738,7 @@ class PrefixCoherentSubagentPool:
                                 turns_used=turns_used,
                                 invoked_llm=True,
                                 auto_committed_turn1=auto_committed,
+                                escalated=escalated,
                                 overlay_outcome=ov_outcome,
                             )
                         )

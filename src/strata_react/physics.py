@@ -1273,6 +1273,16 @@ PROVIDER_ECONOMICS: dict[str, FoldingProviderEconomics] = {
         block_size=1,
         encoding_name="cl100k_base",
     ),
+    "openai_gpt6_2_sol": FoldingProviderEconomics(
+        name="openai_gpt6_2_sol",
+        cache_read_price_per_m=0.10,
+        cache_write_price_per_m=2.50,
+        input_price_per_m=2.00,
+        output_price_per_m=10.00,
+        min_cache_tokens=1024,
+        block_size=128,
+        encoding_name="o200k_base",
+    ),
     "openai_gpt6_1_terra": FoldingProviderEconomics(
         name="openai_gpt6_1_terra",
         cache_read_price_per_m=0.05,
@@ -1346,6 +1356,8 @@ def resolve_provider_economics(
         return PROVIDER_ECONOMICS["anthropic_sonnet"]
     if "luna" in key:
         return PROVIDER_ECONOMICS["openai_gpt6_luna"]
+    if "sol" in key:
+        return PROVIDER_ECONOMICS["openai_gpt6_2_sol"]
     if any(tok in key for tok in ("terra", "gpt-6", "gpt6")):
         return PROVIDER_ECONOMICS["openai_gpt6_1_terra"]
     if any(tok in key for tok in ("gpt-4", "gpt4")):

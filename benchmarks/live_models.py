@@ -85,6 +85,12 @@ ANTHROPIC_PRICING_PER_M: dict[str, dict[str, float]] = {
 
 # Official per-1M token pricing for direct OpenAI GPT-6 models.
 OPENAI_DIRECT_PRICING_PER_M: dict[str, dict[str, float]] = {
+    "gpt-6.2-sol": {
+        "input": 2.00,
+        "cache_write": 2.50,
+        "cache_read": 0.10,
+        "output": 10.00,
+    },
     "gpt-6.1-terra": {
         "input": 1.00,
         "cache_write": 1.25,
@@ -100,6 +106,17 @@ OPENAI_DIRECT_PRICING_PER_M: dict[str, dict[str, float]] = {
 }
 
 GPT6_PROVIDER_PROFILES: dict[str, ProviderProfile] = {
+    "openai_gpt6_2_sol": replace(
+        get_provider_profile("openai_gpt4o_class"),
+        name="openai_gpt6_2_sol",
+        encoding_name="o200k_base",
+        min_cache_tokens=1024,
+        block_size=128,
+        input_price_per_m=2.00,
+        cache_write_price_per_m=2.50,
+        cache_hit_price_per_m=0.10,
+        output_price_per_m=10.00,
+    ),
     "openai_gpt6_1_terra": replace(
         get_provider_profile("openai_gpt4o_class"),
         name="openai_gpt6_1_terra",
@@ -304,6 +321,7 @@ class LiveServerCallRecord:
     has_explicit_cache_control: bool = False
     cost_source: str = "pricing_table"
     max_output_tokens_cap: int | None = None
+    response_id: str = ""
 
 
 @dataclass
@@ -357,6 +375,8 @@ class LiveTraceRecorder:
         has_explicit_cache_control: bool = False,
         cost_source: str = "pricing_table",
         max_output_tokens_cap: int | None = None,
+        model_name: str | None = None,
+        response_id: str = "",
     ) -> LiveServerCallRecord:
         total_in = uncached_input_tokens + cache_write_tokens + cache_read_tokens
         hit_rate = (cache_read_tokens / total_in) if total_in > 0 else 0.0
@@ -385,7 +405,7 @@ class LiveTraceRecorder:
             rec = LiveServerCallRecord(
                 call_index=idx,
                 provider=self.provider,
-                model_name=self.model_name,
+                model_name=str(model_name or self.model_name),
                 agent_id=agent_id,
                 parallel_wave_id=parallel_wave_id,
                 tier_tag=tier_tag,
@@ -410,6 +430,7 @@ class LiveTraceRecorder:
                 has_explicit_cache_control=has_explicit_cache_control,
                 cost_source=cost_source,
                 max_output_tokens_cap=max_output_tokens_cap,
+                response_id=str(response_id or ""),
             )
             self._calls.append(rec)
             return rec
@@ -452,6 +473,7 @@ class LiveTraceRecorder:
         phys = self.simulate_physics()
         return {
             "call_count": len(calls),
+            "models_used": sorted({c.model_name for c in calls}),
             "total_input_tokens": total_in,
             "cache_read_tokens": total_read,
             "cache_write_tokens": total_write,
@@ -489,6 +511,8 @@ class LiveTraceRecorder:
             "calls": [
                 {
                     "idx": c.call_index,
+                    "model_name": c.model_name,
+                    "response_id": c.response_id,
                     "agent_id": c.agent_id,
                     "wave_id": c.parallel_wave_id,
                     "tier_tag": c.tier_tag,
@@ -670,6 +694,8 @@ class LiveInstrumentedChatAnthropic(ChatAnthropic):
             has_explicit_cache_control=has_cc,
             cost_source="anthropic_pricing_table",
             max_output_tokens_cap=cap_override,
+            model_name=str(meta.get("model_name") or meta.get("model") or self.model),
+            response_id=str(meta.get("id") or ""),
         )
 
     def _prepare_messages(self, messages: list[BaseMessage]) -> list[BaseMessage]:
@@ -850,6 +876,7 @@ def _parse_openrouter_response(data: dict[str, Any]) -> tuple[AIMessage, dict[st
         tool_calls=tool_calls,
         response_metadata={
             "model_name": data.get("model", ""),
+            "response_id": data.get("id", ""),
             "stop_reason": finish,
             "usage": usage,
         },
@@ -862,6 +889,8 @@ def _parse_openrouter_response(data: dict[str, Any]) -> tuple[AIMessage, dict[st
         "reasoning_tokens": int(c_details.get("reasoning_tokens") or 0),
         "cost_usd": float(usage.get("cost") or 0.0),
         "stop_reason": finish,
+        "model_name": str(data.get("model") or ""),
+        "response_id": str(data.get("id") or ""),
     }
     return ai_msg, meta
 
@@ -1035,6 +1064,8 @@ class LiveOpenRouterChatModel(BaseChatModel):
             stop_reason=meta["stop_reason"],
             cost_source="openrouter_billed",
             max_output_tokens_cap=cap_override,
+            model_name=str(meta.get("model_name") or self.model_name),
+            response_id=str(meta.get("response_id") or ""),
         )
 
     def _generate(
@@ -1205,6 +1236,7 @@ def _parse_responses_output(data: dict[str, Any]) -> tuple[AIMessage, dict[str, 
         tool_calls=tool_calls,
         response_metadata={
             "model_name": data.get("model", ""),
+            "response_id": data.get("id", ""),
             "stop_reason": status,
             "usage": usage,
         },
@@ -1216,6 +1248,8 @@ def _parse_responses_output(data: dict[str, Any]) -> tuple[AIMessage, dict[str, 
         "cache_write_tokens": int(in_details.get("cache_write_tokens") or 0),
         "reasoning_tokens": int(out_details.get("reasoning_tokens") or 0),
         "stop_reason": status,
+        "model_name": str(data.get("model") or ""),
+        "response_id": str(data.get("id") or ""),
     }
     return ai_msg, meta
 
@@ -1230,6 +1264,7 @@ class LiveDirectOpenAIResponsesChatModel(BaseChatModel):
     reasoning_effort: str = "low"
     timeout_s: float = 120.0
     max_retries: int = 4
+    prompt_cache_key: str | None = None
     base_url: str = "https://api.openai.com/v1/responses"
 
     _api_key: str = PrivateAttr()
@@ -1243,6 +1278,7 @@ class LiveDirectOpenAIResponsesChatModel(BaseChatModel):
         api_key: str | None = None,
         max_output_tokens: int = 4096,
         reasoning_effort: str = "low",
+        prompt_cache_key: str | None = None,
         timeout_s: float = 120.0,
         max_retries: int = 4,
         **kwargs: Any,
@@ -1253,6 +1289,7 @@ class LiveDirectOpenAIResponsesChatModel(BaseChatModel):
             model_name=model_name,
             max_output_tokens=max_output_tokens,
             reasoning_effort=reasoning_effort,
+            prompt_cache_key=prompt_cache_key,
             timeout_s=timeout_s,
             max_retries=max_retries,
             **kwargs,
@@ -1330,6 +1367,12 @@ class LiveDirectOpenAIResponsesChatModel(BaseChatModel):
             "reasoning": {"effort": self.reasoning_effort},
             "max_output_tokens": eff_max,
         }
+        cfg = _ACTIVE_LIVE_CONFIG.get()
+        if cfg is None:
+            cfg = ensure_config()
+        cache_key = (cfg.get("configurable") or {}).get("strata_prompt_cache_key") or self.prompt_cache_key
+        if isinstance(cache_key, str) and cache_key.strip():
+            payload["prompt_cache_key"] = cache_key.strip()
         rsp_tools = _to_responses_tools(tools)
         if rsp_tools:
             payload["tools"] = rsp_tools
@@ -1401,6 +1444,8 @@ class LiveDirectOpenAIResponsesChatModel(BaseChatModel):
             stop_reason=meta["stop_reason"],
             cost_source="openai_gpt6_responses_pricing_table",
             max_output_tokens_cap=cap_override,
+            model_name=str(meta.get("model_name") or self.model_name),
+            response_id=str(meta.get("response_id") or ""),
         )
 
     def _generate(
@@ -1673,6 +1718,8 @@ class LiveDirectOpenAIChatModel(BaseChatModel):
             stop_reason=meta["stop_reason"],
             cost_source="openai_gpt6_pricing_table",
             max_output_tokens_cap=cap_override,
+            model_name=str(meta.get("model_name") or self.model_name),
+            response_id=str(meta.get("response_id") or ""),
         )
 
     def _generate(
@@ -1843,6 +1890,7 @@ def _parse_responses_output(data: dict[str, Any]) -> tuple[AIMessage, dict[str, 
         tool_calls=tool_calls,
         response_metadata={
             "model_name": data.get("model", ""),
+            "response_id": data.get("id", ""),
             "stop_reason": status,
             "usage": usage,
         },
@@ -1854,6 +1902,8 @@ def _parse_responses_output(data: dict[str, Any]) -> tuple[AIMessage, dict[str, 
         "cache_write_tokens": int(in_details.get("cache_write_tokens") or 0),
         "reasoning_tokens": int(out_details.get("reasoning_tokens") or 0),
         "stop_reason": status,
+        "model_name": str(data.get("model") or ""),
+        "response_id": str(data.get("id") or ""),
     }
     return ai_msg, meta
 
@@ -1868,6 +1918,7 @@ class LiveDirectOpenAIResponsesChatModel(BaseChatModel):
     reasoning_effort: str = "low"
     timeout_s: float = 120.0
     max_retries: int = 4
+    prompt_cache_key: str | None = None
     base_url: str = "https://api.openai.com/v1/responses"
 
     _api_key: str = PrivateAttr()
@@ -1881,6 +1932,7 @@ class LiveDirectOpenAIResponsesChatModel(BaseChatModel):
         api_key: str | None = None,
         max_output_tokens: int = 4096,
         reasoning_effort: str = "low",
+        prompt_cache_key: str | None = None,
         timeout_s: float = 120.0,
         max_retries: int = 4,
         **kwargs: Any,
@@ -1891,6 +1943,7 @@ class LiveDirectOpenAIResponsesChatModel(BaseChatModel):
             model_name=model_name,
             max_output_tokens=max_output_tokens,
             reasoning_effort=reasoning_effort,
+            prompt_cache_key=prompt_cache_key,
             timeout_s=timeout_s,
             max_retries=max_retries,
             **kwargs,
@@ -1968,6 +2021,12 @@ class LiveDirectOpenAIResponsesChatModel(BaseChatModel):
             "reasoning": {"effort": self.reasoning_effort},
             "max_output_tokens": eff_max,
         }
+        cfg = _ACTIVE_LIVE_CONFIG.get()
+        if cfg is None:
+            cfg = ensure_config()
+        cache_key = (cfg.get("configurable") or {}).get("strata_prompt_cache_key") or self.prompt_cache_key
+        if isinstance(cache_key, str) and cache_key.strip():
+            payload["prompt_cache_key"] = cache_key.strip()
         rsp_tools = _to_responses_tools(tools)
         if rsp_tools:
             payload["tools"] = rsp_tools
@@ -2039,6 +2098,8 @@ class LiveDirectOpenAIResponsesChatModel(BaseChatModel):
             stop_reason=meta["stop_reason"],
             cost_source="openai_gpt6_responses_pricing_table",
             max_output_tokens_cap=cap_override,
+            model_name=str(meta.get("model_name") or self.model_name),
+            response_id=str(meta.get("response_id") or ""),
         )
 
     def _generate(
@@ -2106,3 +2167,65 @@ class LiveDirectOpenAIResponsesChatModel(BaseChatModel):
                     raise
                 await asyncio.sleep((1.5 ** attempt) + random.uniform(0.1, 0.5))
         raise last_err  # type: ignore[misc]
+
+
+def make_live_gpt6_model(
+    *,
+    model_name: str,
+    recorder: LiveTraceRecorder,
+    api_key: str | None = None,
+    max_tokens: int = 4096,
+    reasoning_effort: str | None = None,
+    prompt_cache_key: str | None = None,
+    use_responses_api: bool = False,
+    timeout_s: float = 120.0,
+    max_retries: int = 4,
+    **kwargs: Any,
+) -> LiveDirectOpenAIChatModel | LiveDirectOpenAIResponsesChatModel:
+    """Auto-route direct OpenAI GPT-6 models between `/v1/responses` and `/v1/chat/completions`.
+
+    - ``gpt-6.2-sol`` (or ``*-sol*`` / ``*-astra*``), ``use_responses_api=True``,
+      or any non-``"none"`` ``reasoning_effort`` routes to
+      ``LiveDirectOpenAIResponsesChatModel`` (since ``gpt-6.2-sol`` rejects
+      ``/v1/chat/completions`` with bound tools across all efforts).
+    - ``gpt-6.1-terra`` / ``gpt-6-luna`` with ``reasoning_effort`` unset or ``"none"``
+      route to ``LiveDirectOpenAIChatModel``.
+    - Never passes ``temperature``.
+    """
+    kwargs.pop("temperature", None)
+    kwargs.pop("max_tokens", None)
+    low = model_name.lower()
+    is_responses_family = ("sol" in low) or ("astra" in low)
+    needs_responses = bool(
+        use_responses_api
+        or is_responses_family
+        or (reasoning_effort not in (None, "", "none"))
+    )
+    if needs_responses:
+        eff_effort = (
+            "low"
+            if (reasoning_effort in (None, "", "none"))
+            else str(reasoning_effort)
+        )
+        return LiveDirectOpenAIResponsesChatModel(
+            model_name=model_name,
+            recorder=recorder,
+            api_key=api_key,
+            max_output_tokens=max_tokens,
+            reasoning_effort=eff_effort,
+            prompt_cache_key=prompt_cache_key,
+            timeout_s=timeout_s,
+            max_retries=max_retries,
+            **kwargs,
+        )
+    return LiveDirectOpenAIChatModel(
+        model_name=model_name,
+        recorder=recorder,
+        api_key=api_key,
+        max_completion_tokens=max_tokens,
+        reasoning_effort="none",
+        prompt_cache_key=prompt_cache_key,
+        timeout_s=timeout_s,
+        max_retries=max_retries,
+        **kwargs,
+    )

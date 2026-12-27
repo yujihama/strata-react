@@ -1,4 +1,4 @@
-"""Offline integrity and accounting checks for the published v0.5 measurements."""
+"""Offline integrity and accounting checks for the published v0.5.0 and v0.5.1 measurements."""
 import csv
 import hashlib
 import json
@@ -19,26 +19,10 @@ def check(condition, label):
         raise ValueError(f"Mismatch: {label}")
 
 
-def verify():
-    manifest = json.loads((ROOT / "snapshot_v05.json").read_text(encoding="utf-8"))
-    check(manifest["version"] == __version__, "version")
-    files = manifest["files"]
-    check(len(files) == manifest["file_count"], "file count")
-    total = 0
-    for name, meta in files.items():
-        data = (ROOT / name).read_bytes()
-        check(meta == {"bytes": len(data), "sha256": digest(data)}, name)
-        total += len(data)
-    check(total == manifest["total_bytes"], "total bytes")
-    for name, expected in manifest["experiments"].items():
-        check(digest((ROOT / name).read_bytes()) == expected, name)
-    check(digest((ROOT / "snapshot.json").read_bytes()) == manifest["v04_snapshot_sha256"], "v0.4 manifest")
-    abi = KernelABI().serialized_tools_json().encode()
-    check(manifest["kernel_abi"] == {"bytes": len(abi), "sha256": digest(abi)}, "kernel ABI")
-
+def verify_runs(name, replaced_key):
     results = ROOT / "benchmarks/results"
-    report = json.loads((results / "live_v05_summary.json").read_text(encoding="utf-8"), parse_float=Decimal)
-    with (results / "live_v05_comparison.csv").open(encoding="utf-8", newline="") as stream:
+    report = json.loads((results / f"{name}_summary.json").read_text(encoding="utf-8"), parse_float=Decimal)
+    with (results / f"{name}_comparison.csv").open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream))
     runs = {run["run_id"]: run for run in report["runs"]}
     check(len(runs) == len(report["runs"]) == len(rows) == report["run_count"], "run count")
@@ -63,10 +47,32 @@ def verify():
         check(sum(r[field] for r in runs.values()) == report[key], key)
     cost = sum(r["cost_usd"] for r in runs.values())
     check(cost == report["total_cost_usd"], "active spend")
-    check(cost + report["replaced_harness_bug_runs_cost_usd"] == report["all_in_billed_cost_usd"], "total spend")
-    print(f"{len(files)} release files, {len(manifest['experiments'])} experiment files, "
-          f"{len(abi)} ABI bytes, {report['strict_pass_count']}/{len(runs)} strict, "
+    check(cost + report[replaced_key] == report["all_in_billed_cost_usd"], "total spend")
+    print(f"{name}: {report['strict_pass_count']}/{len(runs)} strict, "
           f"{sum(r['call_count'] for r in runs.values())} calls, active cost USD {cost}")
+
+
+def verify():
+    manifest = json.loads((ROOT / "snapshot_v051.json").read_text(encoding="utf-8"))
+    check(manifest["version"] == __version__, "version")
+    files = manifest["files"]
+    check(len(files) == manifest["file_count"], "file count")
+    total = 0
+    for name, meta in files.items():
+        data = (ROOT / name).read_bytes()
+        check(meta == {"bytes": len(data), "sha256": digest(data)}, name)
+        total += len(data)
+    check(total == manifest["total_bytes"], "total bytes")
+    check(digest((ROOT / "snapshot_v05.json").read_bytes()) == manifest["v05_snapshot_sha256"], "v0.5.0 manifest")
+    experiments = json.loads((ROOT / "snapshot_v05.json").read_text(encoding="utf-8"))["experiments"]
+    for name, expected in experiments.items():
+        check(digest((ROOT / name).read_bytes()) == expected, name)
+    check(digest((ROOT / "snapshot.json").read_bytes()) == manifest["v04_snapshot_sha256"], "v0.4 manifest")
+    abi = KernelABI().serialized_tools_json().encode()
+    check(manifest["kernel_abi"] == {"bytes": len(abi), "sha256": digest(abi)}, "kernel ABI")
+    print(f"{len(files)} release files, {len(experiments)} experiment files, {len(abi)} ABI bytes")
+    verify_runs("live_v05", "replaced_harness_bug_runs_cost_usd")
+    verify_runs("live_v051_sol", "replaced_runs_cost_usd")
 
 
 if __name__ == "__main__":

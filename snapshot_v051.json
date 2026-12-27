@@ -1,0 +1,135 @@
+{
+  "version": "0.5.1",
+  "generated_at_utc": "2026-12-27T03:39:48Z",
+  "file_count": 30,
+  "total_bytes": 1509435,
+  "kernel_abi": {
+    "bytes": 2162,
+    "sha256": "7c7acbeb8013dfcf0ca86efc13c521292291ed567bcc2240aa6ee56b48294dbf"
+  },
+  "v04_snapshot_sha256": "e3d0f1b79657a44c15659438ffcc14ed2354a38f2fe0dff5c5f093272de80db8",
+  "v05_snapshot_sha256": "2203832569534a2bbfddb4faef9e373004b9a0d95d23f55f4262496c5271871f",
+  "files": {
+    "README.md": {
+      "bytes": 16051,
+      "sha256": "5d61244871ee08c5dba04e5377534b1dcebf20bfc037f49ad143f336edff5568"
+    },
+    "benchmarks/live_models.py": {
+      "bytes": 88999,
+      "sha256": "ea3d00e452fa835536757aabca50e62e9d9087a565026a8dcb7a00229f517be9"
+    },
+    "benchmarks/results/live_v051_sol_comparison.csv": {
+      "bytes": 6927,
+      "sha256": "fcc3ec0ae8aac1069afd3f4da91b2c2779f7ba7acb75f3d9f8034443f84f9bb5"
+    },
+    "benchmarks/results/live_v051_sol_summary.json": {
+      "bytes": 247119,
+      "sha256": "4e14fef199d386fcc90011979f29e391f7d36738ee4679b158da73333ca8157b"
+    },
+    "benchmarks/results/v051_sol_comparison.html": {
+      "bytes": 24787,
+      "sha256": "d84e8cb73b88c589a4d9ad5d2b486c884565fc109257fce2a58a29df4d184194"
+    },
+    "benchmarks/run_v051_sol_and_improvements.py": {
+      "bytes": 59821,
+      "sha256": "86940d400da21aa12885bd33efc599732c65e5547718ab8f7123183a4bdfad3c"
+    },
+    "docs/11_strata_v051_improvements_and_gpt62_sol_report.md": {
+      "bytes": 14450,
+      "sha256": "636b0f1c19db9b9ce26f7a63d6d227dc5aa5dabfa6141fdaed94835f5778910b"
+    },
+    "pyproject.toml": {
+      "bytes": 483,
+      "sha256": "2ce7dd2a0e0966daef115e89bdc84687908a303ef8e1795ccce8fc887bc7e15f"
+    },
+    "src/strata_react/__init__.py": {
+      "bytes": 2133,
+      "sha256": "629e1e0c1845ab4383048193e14c739e7bea2fb58822edbe1199fd449aa729c8"
+    },
+    "src/strata_react/abi.py": {
+      "bytes": 28709,
+      "sha256": "7d6f967ee8db3f989c6bc0adf096174ac37d4f5f77cef36baa9082137c89b4a7"
+    },
+    "src/strata_react/agent.py": {
+      "bytes": 68033,
+      "sha256": "fb41ca79ab809b930c1412b3768887e3306e60a6c86f5f342e2345bf6289d6ae"
+    },
+    "src/strata_react/eag.py": {
+      "bytes": 49341,
+      "sha256": "ed8b627566472b5298d225dea2fc23cfda541701797c5212cf7d091d0d193efc"
+    },
+    "src/strata_react/epochs.py": {
+      "bytes": 61648,
+      "sha256": "6ea19b6329918afec32301f835b6595f8ecd848fdb2c856289e5936479c244bb"
+    },
+    "src/strata_react/handles.py": {
+      "bytes": 82139,
+      "sha256": "94078d42f799c9926902a8300c2658c10003888f1685188702c67447bd511610"
+    },
+    "src/strata_react/middleware.py": {
+      "bytes": 29253,
+      "sha256": "83ec24a241e4b54e9cd095cb3baf52bd0250e390856439b7a4a62e26b2c2f562"
+    },
+    "src/strata_react/physics.py": {
+      "bytes": 63842,
+      "sha256": "91157cc4970e01341518d23f2a5a1088160bd09f689c304d767ac537eb9fcf52"
+    },
+    "src/strata_react/swarm_runtime.py": {
+      "bytes": 121146,
+      "sha256": "11489f572f5356ee8064e2d89a29868f74c6a967caf167135a5e711f5debf451"
+    },
+    "src/strata_react/transactional.py": {
+      "bytes": 70878,
+      "sha256": "86eeedbe6f165dd2262ff3208644a41677b623837336f45376f789fa46ee7186"
+    },
+    "src/strata_react/types.py": {
+      "bytes": 4864,
+      "sha256": "b68fd6ccd0ece300663c6f404708c0fcae760c41d7856d85f6b2b542c5f926f6"
+    },
+    "tests/test_abi_and_epochs.py": {
+      "bytes": 42944,
+      "sha256": "e5d6bd1bcf23a050dcd51f32b84dfb86507b3e23c707b33cbf9a639e76152f95"
+    },
+    "tests/test_handles_and_eag.py": {
+      "bytes": 48311,
+      "sha256": "1acd495315c7118ce3433451b4ba62c686ccc101ec9f16ba43bf406767fa4f89"
+    },
+    "tests/test_multi_agent_and_integration.py": {
+      "bytes": 90275,
+      "sha256": "16a8cdaded259e92368fd2fc51ab1157e263be1a4d2aab4a6be79a434d3b7370"
+    },
+    "tests/test_physics.py": {
+      "bytes": 31131,
+      "sha256": "4b04d0fae5fd182fa80bf699513277e03d9fbfcff37873d7c705f635b395d151"
+    },
+    "tests/test_v051_sol_and_contracts.py": {
+      "bytes": 17448,
+      "sha256": "55ca88d6f4fc5b0cd705358976d6065af3f7e9398ae7c651edd2aa55b72ab60b"
+    },
+    "tests/test_v05_dataplane_eag.py": {
+      "bytes": 16442,
+      "sha256": "5b3e4a4bbf9a28fb1a50658a59677936e84fb87dd131c69ad9f509bfe18fc51d"
+    },
+    "tests/test_v05_folding_middleware.py": {
+      "bytes": 22441,
+      "sha256": "a3bbfb454cc52076a1078ab38233f26661e2a647d7b8b68031f77c0f165a0e51"
+    },
+    "tests/test_v05_integration.py": {
+      "bytes": 13575,
+      "sha256": "1f656c7629ce516bbdc968cefbd91f079f66d75b9452562e2d1fe6ea454051bd"
+    },
+    "tests/test_v05_swarm_dag.py": {
+      "bytes": 27764,
+      "sha256": "4cfffe74dc7039804417852d4830745052ab6d39388e5ce5305fb0d095665362"
+    },
+    "tests/test_v05_transactional_cow.py": {
+      "bytes": 17201,
+      "sha256": "98f97e2c42286fa39f306ade442294af1dc1f9fc8237af539944e170564ba23b"
+    },
+    "uv.lock": {
+      "bytes": 141280,
+      "sha256": "01760345083b2a507c6a95ff777bd81010db645cc0401aa922264ef8f72d46e6"
+    }
+  },
+  "scope": "Public distribution. Timestamp refers to the original capture."
+}
