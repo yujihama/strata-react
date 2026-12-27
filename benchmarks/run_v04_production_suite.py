@@ -641,6 +641,7 @@ def execute_v04_run(spec_cfg: dict[str, Any]) -> dict[str, Any]:
                     "role_capsules": spec.subagent_roles or None,
                     "max_turns": max_turns,
                     "include_cache_control": (provider == "anthropic"),
+                    "enable_epoch_folding": True,  # default when these runs were recorded
                 }
                 if architecture == "strata_v04_marathon":
                     # Disclosed marathon fold thresholds so live auto-folding triggers genuinely >= 2 times.

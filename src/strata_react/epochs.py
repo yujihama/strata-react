@@ -259,6 +259,21 @@ def _should_fold_fallback(
     return keep_cost > fold_cost
 
 
+def resolve_epoch_folding_policy(model_name: str | None, setting: bool | str = "auto") -> bool:
+    """Resolve ``enable_epoch_folding`` for ``create_strata_agent``.
+
+    ``"auto"`` disables folding only for GPT-6.1 Terra and GPT-6 Luna, where paired live
+    runs were cheaper without it (see ``research/efficiency-v05``). Other models keep it on.
+    Explicit booleans always win.
+    """
+    if isinstance(setting, bool):
+        return setting
+    if setting != "auto":
+        raise ValueError(f"enable_epoch_folding must be bool or 'auto', got {setting!r}")
+    normalized = re.sub(r"[^a-z0-9]", "", (model_name or "").lower())
+    return not any(key in normalized for key in ("gpt61terra", "gpt6luna"))
+
+
 def _wire_shift_fold_positive(
     *,
     droppable_tokens: int,
@@ -1381,9 +1396,14 @@ class StratifiedContextManager:
         expected_remaining_turns: int = 6,
         fold_checkpoint_tokens: int = 55,
         inflight_extra_tokens: int = 0,
+        bypass_gate: bool = False,
     ) -> EpochCheckpoint | None:
-        """Append an immutable EpochCheckpoint to Tier 1 and clear/trim Tier 2 if warranted."""
-        if not force and not self.should_auto_fold(
+        """Append an immutable EpochCheckpoint to Tier 1 and clear/trim Tier 2 if warranted.
+
+        ``force`` skips the break-even gate and drops all of Tier 2; ``bypass_gate`` skips
+        the gate but still keeps the latest tool group.
+        """
+        if not force and not bypass_gate and not self.should_auto_fold(
             expected_remaining_turns=expected_remaining_turns,
             fold_checkpoint_tokens=fold_checkpoint_tokens,
             inflight_extra_tokens=inflight_extra_tokens,
@@ -1520,5 +1540,6 @@ __all__ = [
     "extract_inline_scalars",
     "extract_pinned_ids",
     "is_post_verify_pass_clean",
+    "resolve_epoch_folding_policy",
     "strip_bound_reasoning_blocks",
 ]

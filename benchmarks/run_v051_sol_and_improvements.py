@@ -1056,6 +1056,7 @@ async def main() -> None:
                             casc_model = _make_model("openai_direct", "gpt-6.2-sol", rec, max_tokens=2048, prompt_cache_key=f"{ckey}_casc")
                             casc_name = "gpt-6.2-sol"
                         ag = create_strata_agent(
+                            enable_epoch_folding=True,  # default when these runs were recorded
                             model=model,
                             tools=sp.tools,
                             backend=backend,
@@ -1124,7 +1125,7 @@ async def main() -> None:
             if kind == "strata_v051":
                 def _mk_c3_s(sp: Any, mn_v: str):
                     def _build(m: Any, b: Any, _r: Any, ckey: str):
-                        return create_strata_agent(model=m, tools=sp.tools, backend=b, provider_or_model=mn_v, prompt_cache_key_prefix=ckey, max_turns=14), None
+                        return create_strata_agent(model=m, tools=sp.tools, backend=b, enable_epoch_folding=True, provider_or_model=mn_v, prompt_cache_key_prefix=ckey, max_turns=14), None
                     return _build
                 b_fn = _mk_c3_s(spec, mn)
             else:
@@ -1212,6 +1213,7 @@ async def main() -> None:
                             cm = _make_model("openai_direct", "gpt-6.2-sol", rec, max_tokens=2048, prompt_cache_key=f"{ckey}_casc")
                             cn = "gpt-6.2-sol"
                         ag = create_strata_agent(
+                            enable_epoch_folding=True,  # default when these runs were recorded
                             model=m,
                             tools=sp.tools,
                             backend=b,
@@ -1252,7 +1254,7 @@ async def main() -> None:
             if kind == "strata_v051":
                 def _mk_v55(sp: Any):
                     def _build(m: Any, b: Any, _r: Any, ckey: str):
-                        return create_strata_agent(model=m, tools=sp.tools, backend=b, provider_or_model="gpt-6.2-sol", prompt_cache_key_prefix=ckey, max_turns=18), None
+                        return create_strata_agent(model=m, tools=sp.tools, backend=b, enable_epoch_folding=True, provider_or_model="gpt-6.2-sol", prompt_cache_key_prefix=ckey, max_turns=18), None
                     return _build
                 b_fn = _mk_v55(spec)
             else:
