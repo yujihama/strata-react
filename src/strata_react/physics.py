@@ -1224,3 +1224,510 @@ def wire_fold_breakeven_dropped_tokens(
         return float(checkpoint_tokens)
     rewritten = checkpoint_tokens + shifted_tail_tokens + prior_epoch_tokens
     return checkpoint_tokens + ((rho - 1.0) / remaining_calls) * rewritten
+
+
+# ---------------------------------------------------------------------------
+# v0.5 Provider economics, wire-shift gating, and opt-in horizon estimator
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FoldingProviderEconomics:
+    """Cache read/write pricing economics driving wire-shift fold break-even math."""
+
+    name: str
+    cache_read_price_per_m: float
+    cache_write_price_per_m: float
+    input_price_per_m: float
+    output_price_per_m: float
+    min_cache_tokens: int = 1024
+    block_size: int = 1
+    encoding_name: str = "cl100k_base"
+
+    @property
+    def rho(self) -> float:
+        """Write-to-read cost multiplier rho = c_w / c_r."""
+        if self.cache_read_price_per_m <= 0.0:
+            return math.inf if self.cache_write_price_per_m > 0.0 else 1.0
+        return self.cache_write_price_per_m / self.cache_read_price_per_m
+
+
+PROVIDER_ECONOMICS: dict[str, FoldingProviderEconomics] = {
+    "anthropic_sonnet": FoldingProviderEconomics(
+        name="anthropic_sonnet",
+        cache_read_price_per_m=0.30,
+        cache_write_price_per_m=3.75,
+        input_price_per_m=3.00,
+        output_price_per_m=15.00,
+        min_cache_tokens=1024,
+        block_size=1,
+        encoding_name="cl100k_base",
+    ),
+    "anthropic_haiku": FoldingProviderEconomics(
+        name="anthropic_haiku",
+        cache_read_price_per_m=0.10,
+        cache_write_price_per_m=1.25,
+        input_price_per_m=1.00,
+        output_price_per_m=5.00,
+        min_cache_tokens=1024,
+        block_size=1,
+        encoding_name="cl100k_base",
+    ),
+    "openai_gpt6_1_terra": FoldingProviderEconomics(
+        name="openai_gpt6_1_terra",
+        cache_read_price_per_m=0.05,
+        cache_write_price_per_m=1.25,
+        input_price_per_m=1.00,
+        output_price_per_m=5.00,
+        min_cache_tokens=1024,
+        block_size=128,
+        encoding_name="o200k_base",
+    ),
+    "openai_gpt6_luna": FoldingProviderEconomics(
+        name="openai_gpt6_luna",
+        cache_read_price_per_m=0.01,
+        cache_write_price_per_m=0.125,
+        input_price_per_m=0.10,
+        output_price_per_m=0.50,
+        min_cache_tokens=1024,
+        block_size=128,
+        encoding_name="o200k_base",
+    ),
+    "openai_gpt4o_class": FoldingProviderEconomics(
+        name="openai_gpt4o_class",
+        cache_read_price_per_m=1.25,
+        cache_write_price_per_m=2.50,
+        input_price_per_m=2.50,
+        output_price_per_m=10.00,
+        min_cache_tokens=1024,
+        block_size=128,
+        encoding_name="o200k_base",
+    ),
+    "uncached": FoldingProviderEconomics(
+        name="uncached",
+        cache_read_price_per_m=0.40,
+        cache_write_price_per_m=0.40,
+        input_price_per_m=0.40,
+        output_price_per_m=1.20,
+        min_cache_tokens=0,
+        block_size=1,
+        encoding_name="cl100k_base",
+    ),
+}
+
+
+def resolve_provider_economics(
+    provider_or_model: FoldingProviderEconomics | ProviderProfile | str | None,
+    *,
+    default: str = "anthropic_sonnet",
+) -> FoldingProviderEconomics:
+    """Resolve `FoldingProviderEconomics` from profile name, model ID, or profile."""
+    if isinstance(provider_or_model, FoldingProviderEconomics):
+        return provider_or_model
+    if isinstance(provider_or_model, ProviderProfile):
+        return FoldingProviderEconomics(
+            name=provider_or_model.name,
+            cache_read_price_per_m=provider_or_model.cache_hit_price_per_m,
+            cache_write_price_per_m=provider_or_model.cache_write_price_per_m,
+            input_price_per_m=provider_or_model.input_price_per_m,
+            output_price_per_m=provider_or_model.output_price_per_m,
+            min_cache_tokens=provider_or_model.min_cache_tokens,
+            block_size=provider_or_model.block_size,
+            encoding_name=provider_or_model.encoding_name,
+        )
+    if not provider_or_model:
+        return PROVIDER_ECONOMICS[default]
+    key = provider_or_model.strip().lower()
+    if key in PROVIDER_ECONOMICS:
+        return PROVIDER_ECONOMICS[key]
+    if "haiku" in key:
+        return PROVIDER_ECONOMICS["anthropic_haiku"]
+    if any(tok in key for tok in ("claude", "sonnet", "opus", "anthropic")):
+        return PROVIDER_ECONOMICS["anthropic_sonnet"]
+    if "luna" in key:
+        return PROVIDER_ECONOMICS["openai_gpt6_luna"]
+    if any(tok in key for tok in ("terra", "gpt-6", "gpt6")):
+        return PROVIDER_ECONOMICS["openai_gpt6_1_terra"]
+    if any(tok in key for tok in ("gpt-4", "gpt4")):
+        return PROVIDER_ECONOMICS["openai_gpt4o_class"]
+    if any(tok in key for tok in ("qwen", "uncached", "open")):
+        return PROVIDER_ECONOMICS["uncached"]
+    return PROVIDER_ECONOMICS[default]
+
+
+_NUMBERED_STEP_RE = re.compile(r"(?m)^\s*(?:\d+[.)]|-\s*\[\s*\])\s+\S")
+_PROMPT_PATCH_VERBS_RE = re.compile(
+    r"\b(patch|fix|edit|update|refactor|implement|modify|remediate|migrate|submit|unittest|pytest|run_.*test)\b",
+    re.IGNORECASE,
+)
+_HORIZON_EDIT_TOOL_NAMES = frozenset(
+    {"edit", "edit_file", "write", "write_file", "multi_edit", "apply_patch", "patch"}
+)
+_HORIZON_VERIFY_SUBSTRINGS = ("test", "verify", "check", "pytest", "unittest", "submit", "validate")
+
+
+def estimate_initial_subgoal_count(prompt_text: str) -> int:
+    """Heuristically count explicit steps in the initial user prompt (no oracle)."""
+    if not prompt_text:
+        return 1
+    numbered = len(_NUMBERED_STEP_RE.findall(prompt_text))
+    if numbered >= 2:
+        return numbered
+    return 4 if _PROMPT_PATCH_VERBS_RE.search(prompt_text) else 2
+
+
+def infer_observable_phase(
+    tool_names_called: Sequence[str],
+    tool_outputs: Sequence[str] = (),
+    *,
+    last_turn_had_no_tools: bool = False,
+) -> str:
+    """Infer execution phase (`explore|patch|verify_fail|verify_pass|synthesis`)."""
+    if last_turn_had_no_tools:
+        return "synthesis"
+    saw_edit = False
+    saw_verify = False
+    last_verify_passed: bool | None = None
+    for idx, raw_name in enumerate(tool_names_called):
+        name = raw_name.strip().lower()
+        if (
+            name in _HORIZON_EDIT_TOOL_NAMES
+            or "patch_" in name
+            or name.startswith("edit_")
+            or name.startswith("write_")
+        ):
+            saw_edit = True
+        if any(sub in name for sub in _HORIZON_VERIFY_SUBSTRINGS):
+            saw_verify = True
+            if idx < len(tool_outputs):
+                out_low = tool_outputs[idx].lower()
+                if any(
+                    tok in out_low
+                    for tok in (
+                        "test_status=pass",
+                        "verify=pass",
+                        "\nok\n",
+                        "ok (",
+                        "passed",
+                        '"status": "ok"',
+                        "submitted",
+                    )
+                ):
+                    last_verify_passed = True
+                elif any(
+                    tok in out_low
+                    for tok in (
+                        "test_status=fail",
+                        "verify=fail",
+                        "failed",
+                        "traceback",
+                        "assertionerror",
+                        "error:",
+                    )
+                ):
+                    last_verify_passed = False
+    if saw_verify:
+        return "verify_pass" if last_verify_passed is True else "verify_fail"
+    if saw_edit:
+        return "patch"
+    return "explore"
+
+
+@dataclass(frozen=True)
+class HorizonEstimate:
+    """Auditable breakdown of an online remaining-horizon estimate `H_hat_t`."""
+
+    h_hat: int
+    h_hat_raw: float
+    budget_remaining: int
+    phase: str
+    estimated_total_subgoals: int
+    completed_subgoals: int
+    subgoal_velocity: float
+    p_long_horizon: float
+    h_subgoal: float
+    h_phase_cap: float
+    h_survival: float
+    reason: str
+
+
+class OnlineHorizonEstimator:
+    """Opt-in non-oracle remaining-horizon estimator `H_hat_t`.
+
+    Combines turn budget ceiling, Bayesian-smoothed subgoal velocity, observable
+    explore->patch->verify phase transitions, and a survival-conditioned posterior.
+    In Track 3 benchmarks (2,400 traces), static `H=6` with wire-shift gating beat
+    adaptive `H_hat_t` on pooled cost once structured checkpoints were enabled; use
+    this estimator opt-in for short/lossy cached traces or end-of-budget suppression.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_turns: int = 30,
+        alpha_vel: float = 0.5,
+        beta_vel: float = 1.5,
+        short_horizon_mean: float = 2.0,
+        long_horizon_floor: float = 6.0,
+        min_h: int = 1,
+        max_h: int = 24,
+    ) -> None:
+        self.max_turns = max(1, int(max_turns))
+        self.alpha_vel = float(alpha_vel)
+        self.beta_vel = float(beta_vel)
+        self.short_horizon_mean = float(short_horizon_mean)
+        self.long_horizon_floor = float(long_horizon_floor)
+        self.min_h = max(1, int(min_h))
+        self.max_h = max(self.min_h, int(max_h))
+
+    def estimate(
+        self,
+        *,
+        turn: int,
+        completed_subgoals: int = 0,
+        prompt_text: str = "",
+        declared_total_subgoals: int | None = None,
+        phase: str = "explore",
+        saw_error_or_drift: bool = False,
+        expected_amnesia_penalty_turns: float = 0.0,
+    ) -> HorizonEstimate:
+        t = max(1, int(turn))
+        budget_rem = max(0, self.max_turns - t)
+        if budget_rem == 0:
+            return HorizonEstimate(
+                h_hat=0,
+                h_hat_raw=0.0,
+                budget_remaining=0,
+                phase=phase,
+                estimated_total_subgoals=max(1, completed_subgoals),
+                completed_subgoals=completed_subgoals,
+                subgoal_velocity=0.0,
+                p_long_horizon=0.0,
+                h_subgoal=0.0,
+                h_phase_cap=0.0,
+                h_survival=0.0,
+                reason="budget_exhausted",
+            )
+
+        g_done = max(0, int(completed_subgoals))
+        g_plan = (
+            int(declared_total_subgoals)
+            if declared_total_subgoals is not None and declared_total_subgoals > 0
+            else estimate_initial_subgoal_count(prompt_text)
+        )
+        g_est = max(g_plan, g_done + (0 if phase in {"verify_pass", "synthesis"} else 1))
+        g_rem = max(0, g_est - g_done)
+
+        velocity = (g_done + self.alpha_vel) / (t + self.beta_vel)
+        eff_vel = max(velocity, 0.35)
+        h_subgoal = min(float(self.max_h), g_rem / eff_vel) if g_rem > 0 else 1.0
+
+        log_odds = -1.6
+        if g_plan >= 6:
+            log_odds += 2.2
+        elif g_plan >= 4:
+            log_odds += 0.9
+        if _PROMPT_PATCH_VERBS_RE.search(prompt_text or ""):
+            log_odds += 0.7
+        if saw_error_or_drift:
+            log_odds += 0.8
+        if t > 3:
+            log_odds += 0.42 * (t - 3)
+        p_long = 1.0 / (1.0 + math.exp(-max(-10.0, min(10.0, log_odds))))
+
+        h_long = max(self.long_horizon_floor, min(float(self.max_h), 0.75 * t + 3.0))
+        h_survival = (1.0 - p_long) * self.short_horizon_mean + p_long * h_long
+
+        if phase == "explore":
+            h_blend = 0.55 * h_subgoal + 0.45 * h_survival
+            h_phase_cap = float(self.max_h)
+        elif phase == "patch":
+            h_blend = 0.60 * h_subgoal + 0.40 * min(h_survival, 6.0)
+            h_phase_cap = 8.0
+        elif phase == "verify_fail":
+            h_blend = 0.50 * max(2.0, h_subgoal) + 0.50 * 3.5
+            h_phase_cap = 5.0
+        elif phase == "verify_pass":
+            h_blend = 1.0
+            h_phase_cap = 2.0
+        else:
+            h_blend = 1.0
+            h_phase_cap = 1.0
+
+        h_raw = max(0.0, min(h_blend, h_phase_cap) - max(0.0, expected_amnesia_penalty_turns))
+        h_int = int(math.floor(h_raw + 0.25))
+        h_final = max(self.min_h, min(budget_rem, self.max_h, h_int))
+        if phase in {"verify_pass", "synthesis"}:
+            h_final = min(h_final, 1)
+
+        reason = (
+            f"phase={phase},t={t},g={g_done}/{g_est},v={velocity:.2f},"
+            f"p_long={p_long:.2f},h_sub={h_subgoal:.2f},h_surv={h_survival:.2f}"
+        )
+        return HorizonEstimate(
+            h_hat=h_final,
+            h_hat_raw=h_raw,
+            budget_remaining=budget_rem,
+            phase=phase,
+            estimated_total_subgoals=g_est,
+            completed_subgoals=g_done,
+            subgoal_velocity=velocity,
+            p_long_horizon=p_long,
+            h_subgoal=h_subgoal,
+            h_phase_cap=h_phase_cap,
+            h_survival=h_survival,
+            reason=reason,
+        )
+
+
+@dataclass(frozen=True)
+class FoldDecision:
+    """Auditable accounting breakdown for a prospective wire-shift fold decision."""
+
+    should_fold: bool
+    delta_c_usd: float
+    delta_c_read_equiv_tokens: float
+    safety_margin_usd: float
+    safety_margin_tokens: float
+    breakeven_dropped_tokens: float
+    breakeven_calls: float
+    rho: float
+    h_hat: int
+    droppable_tokens: int
+    shifted_tokens: int
+    prior_tier1_tokens: int
+    checkpoint_tokens: int
+    keep_cost_usd: float
+    rewrite_penalty_usd: float
+    reason: str
+
+
+def should_fold_epoch_adaptive(
+    *,
+    droppable_tokens: int,
+    shifted_tokens: int = 0,
+    prior_tier1_tokens: int = 0,
+    checkpoint_tokens: int = 90,
+    expected_remaining_turns: int = 6,
+    economics: FoldingProviderEconomics | ProviderProfile | str = "anthropic_sonnet",
+    safety_margin_ratio: float = 0.15,
+    min_safety_margin_tokens: float = 120.0,
+    min_droppable_tokens: int = 256,
+    breakpoint_pinned_tier1: bool = False,
+    enable_adaptive_horizon: bool = False,
+    horizon_estimator: OnlineHorizonEstimator | None = None,
+    turn: int = 1,
+    completed_subgoals: int = 0,
+    prompt_text: str = "",
+    phase: str = "explore",
+    saw_error_or_drift: bool = False,
+    max_turns: int = 30,
+) -> FoldDecision:
+    """Evaluate wire-shift `Delta_C(H) > safety_margin` with provider `rho = c_w / c_r`.
+
+    Uses static `expected_remaining_turns` (default `6`) unless
+    `enable_adaptive_horizon=True` (opt-in `OnlineHorizonEstimator`).
+    """
+    econ = resolve_provider_economics(economics)
+    if enable_adaptive_horizon:
+        estimator = horizon_estimator or OnlineHorizonEstimator(max_turns=max_turns)
+        h_val = estimator.estimate(
+            turn=turn,
+            completed_subgoals=completed_subgoals,
+            prompt_text=prompt_text,
+            phase=phase,
+            saw_error_or_drift=saw_error_or_drift,
+        ).h_hat
+    else:
+        h_val = max(0, int(expected_remaining_turns))
+
+    w_drop = max(0, int(droppable_tokens))
+    r_shift = max(0, int(shifted_tokens))
+    e_prior_eff = 0 if breakpoint_pinned_tier1 else max(0, int(prior_tier1_tokens))
+    s_tok = max(0, int(checkpoint_tokens))
+    rho = econ.rho
+    c_r = econ.cache_read_price_per_m
+    c_w = econ.cache_write_price_per_m
+
+    if h_val <= 0 or w_drop < min_droppable_tokens or w_drop <= s_tok:
+        return FoldDecision(
+            should_fold=False,
+            delta_c_usd=0.0,
+            delta_c_read_equiv_tokens=0.0,
+            safety_margin_usd=0.0,
+            safety_margin_tokens=float(min_safety_margin_tokens),
+            breakeven_dropped_tokens=math.inf,
+            breakeven_calls=math.inf,
+            rho=rho,
+            h_hat=h_val,
+            droppable_tokens=w_drop,
+            shifted_tokens=r_shift,
+            prior_tier1_tokens=e_prior_eff,
+            checkpoint_tokens=s_tok,
+            keep_cost_usd=0.0,
+            rewrite_penalty_usd=0.0,
+            reason="below_min_droppable_or_zero_horizon",
+        )
+
+    delta_usd = wire_fold_net_savings_usd(
+        dropped_tokens=float(w_drop),
+        remaining_calls=h_val,
+        checkpoint_tokens=float(s_tok),
+        shifted_tail_tokens=float(r_shift),
+        prior_epoch_tokens=float(e_prior_eff),
+        cache_read_price_per_m=c_r,
+        cache_write_price_per_m=c_w,
+    )
+    be_drop = wire_fold_breakeven_dropped_tokens(
+        remaining_calls=h_val,
+        checkpoint_tokens=float(s_tok),
+        shifted_tail_tokens=float(r_shift),
+        prior_epoch_tokens=float(e_prior_eff),
+        cache_read_price_per_m=c_r,
+        cache_write_price_per_m=c_w,
+    )
+    be_calls = wire_fold_breakeven_calls(
+        dropped_tokens=float(w_drop),
+        checkpoint_tokens=float(s_tok),
+        shifted_tail_tokens=float(r_shift),
+        prior_epoch_tokens=float(e_prior_eff),
+        cache_read_price_per_m=c_r,
+        cache_write_price_per_m=c_w,
+    )
+
+    rewritten = s_tok + r_shift + e_prior_eff
+    write_premium_ratio = max(0.0, rho - 1.0)
+    penalty_read_equiv = write_premium_ratio * rewritten
+    saved_read_equiv = h_val * (w_drop - s_tok)
+    delta_read_equiv = saved_read_equiv - penalty_read_equiv
+    margin_read_equiv = max(
+        float(min_safety_margin_tokens),
+        float(safety_margin_ratio) * penalty_read_equiv,
+    )
+    margin_usd = (margin_read_equiv * c_r) / 1_000_000.0
+    keep_cost_usd = (h_val * w_drop * c_r) / 1_000_000.0
+    rewrite_penalty_usd = (penalty_read_equiv * c_r) / 1_000_000.0
+    should_fold = delta_read_equiv > margin_read_equiv
+    reason = (
+        f"fold:delta_eq={delta_read_equiv:.0f}>margin={margin_read_equiv:.0f}"
+        if should_fold
+        else f"skip:delta_eq={delta_read_equiv:.0f}<=margin={margin_read_equiv:.0f}"
+    )
+    return FoldDecision(
+        should_fold=should_fold,
+        delta_c_usd=delta_usd,
+        delta_c_read_equiv_tokens=delta_read_equiv,
+        safety_margin_usd=margin_usd,
+        safety_margin_tokens=margin_read_equiv,
+        breakeven_dropped_tokens=be_drop,
+        breakeven_calls=be_calls,
+        rho=rho,
+        h_hat=h_val,
+        droppable_tokens=w_drop,
+        shifted_tokens=r_shift,
+        prior_tier1_tokens=e_prior_eff,
+        checkpoint_tokens=s_tok,
+        keep_cost_usd=keep_cost_usd,
+        rewrite_penalty_usd=rewrite_penalty_usd,
+        reason=reason,
+    )

@@ -152,6 +152,10 @@ def test_all_seven_data_plane_operators() -> None:
         "dp.aggregate",
         "dp.join",
         "dp.diff",
+        "dp.top_k",
+        "dp.sort_by",
+        "dp.compute",
+        "dp.render_template",
     }
 
     log_text = "\n".join(

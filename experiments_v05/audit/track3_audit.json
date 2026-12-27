@@ -1,0 +1,553 @@
+{
+  "secrets": [],
+  "baseline": {
+    "checked_files": 51,
+    "changed": [],
+    "missing": [],
+    "kernel_abi_bytes": 2162,
+    "kernel_abi_sha256": "7c7acbeb8013dfcf0ca86efc13c521292291ed567bcc2240aa6ee56b48294dbf"
+  },
+  "sim": {
+    "total_jsonl_rows": 2400,
+    "providers": [
+      "anthropic_sonnet",
+      "openai_gpt6_1_terra",
+      "uncached"
+    ],
+    "policies": [
+      "never_fold",
+      "v04_default",
+      "v05_adaptive_H_structured",
+      "wireshift_static_H"
+    ],
+    "horizons": [
+      5,
+      8,
+      16,
+      32
+    ],
+    "summary_keys": [
+      "total_primary_traces",
+      "design",
+      "parity_check",
+      "checkpoint_recall",
+      "pooled_by_provider",
+      "cells",
+      "ablations_and_sensitivity"
+    ],
+    "pooled_vs_never": {
+      "anthropic_sonnet": {
+        "v04_default": {
+          "n": 200,
+          "mean_pct": 78.813,
+          "ci95": [
+            70.873,
+            87.125
+          ],
+          "wilcoxon_p": 1.4470017348102832e-34,
+          "sign_p": 1.2446030555722283e-60
+        },
+        "v05_adaptive_H_structured": {
+          "n": 200,
+          "mean_pct": -10.647,
+          "ci95": [
+            -12.418,
+            -9.046
+          ],
+          "wilcoxon_p": 2.0539256144216865e-22,
+          "sign_p": 2.350988701644575e-38
+        },
+        "wireshift_static_H": {
+          "n": 200,
+          "mean_pct": -5.69,
+          "ci95": [
+            -7.345,
+            -4.015
+          ],
+          "wilcoxon_p": 4.4590050366101985e-11,
+          "sign_p": 8.746613299159052e-10
+        }
+      },
+      "openai_gpt6_1_terra": {
+        "v04_default": {
+          "n": 200,
+          "mean_pct": 98.264,
+          "ci95": [
+            89.999,
+            107.212
+          ],
+          "wilcoxon_p": 1.4470017348102832e-34,
+          "sign_p": 1.2446030555722283e-60
+        },
+        "v05_adaptive_H_structured": {
+          "n": 200,
+          "mean_pct": -5.782,
+          "ci95": [
+            -6.864,
+            -4.836
+          ],
+          "wilcoxon_p": 8.119996668321575e-19,
+          "sign_p": 9.516916568199439e-27
+        },
+        "wireshift_static_H": {
+          "n": 200,
+          "mean_pct": -2.537,
+          "ci95": [
+            -3.629,
+            -1.492
+          ],
+          "wilcoxon_p": 5.353367199971651e-07,
+          "sign_p": 0.003125611066274834
+        }
+      },
+      "uncached": {
+        "v04_default": {
+          "n": 200,
+          "mean_pct": -17.208,
+          "ci95": [
+            -22.721,
+            -11.572
+          ],
+          "wilcoxon_p": 4.459584647419284e-19,
+          "sign_p": 3.413490545945216e-24
+        },
+        "v05_adaptive_H_structured": {
+          "n": 200,
+          "mean_pct": -36.788,
+          "ci95": [
+            -40.283,
+            -33.597
+          ],
+          "wilcoxon_p": 1.4469813569539969e-34,
+          "sign_p": 1.2446030555722283e-60
+        },
+        "wireshift_static_H": {
+          "n": 200,
+          "mean_pct": -32.15,
+          "ci95": [
+            -35.481,
+            -28.992
+          ],
+          "wilcoxon_p": 9.397027902982445e-33,
+          "sign_p": 8.216676583874543e-53
+        }
+      }
+    },
+    "per_horizon": {
+      "anthropic_sonnet": {
+        "5": {
+          "v05_vs_never": {
+            "n": 50,
+            "mean_pct": 0.0,
+            "ci95": [
+              0.0,
+              0.0
+            ],
+            "wilcoxon_p": 1.0
+          }
+        },
+        "8": {
+          "v05_vs_never": {
+            "n": 50,
+            "mean_pct": -2.063,
+            "ci95": [
+              -2.617,
+              -1.49
+            ],
+            "wilcoxon_p": 8.80366976890796e-06
+          }
+        },
+        "16": {
+          "v05_vs_never": {
+            "n": 50,
+            "mean_pct": -10.708,
+            "ci95": [
+              -11.376,
+              -10.031
+            ],
+            "wilcoxon_p": 7.790492207218426e-10
+          }
+        },
+        "32": {
+          "v05_vs_never": {
+            "n": 50,
+            "mean_pct": -29.818,
+            "ci95": [
+              -30.239,
+              -29.356
+            ],
+            "wilcoxon_p": 7.790492207218426e-10
+          }
+        }
+      },
+      "openai_gpt6_1_terra": {
+        "5": {
+          "v05_vs_never": {
+            "n": 50,
+            "mean_pct": 0.0,
+            "ci95": [
+              0.0,
+              0.0
+            ],
+            "wilcoxon_p": 1.0
+          }
+        },
+        "8": {
+          "v05_vs_never": {
+            "n": 50,
+            "mean_pct": 0.018,
+            "ci95": [
+              -0.217,
+              0.334
+            ],
+            "wilcoxon_p": 0.833935414088552
+          }
+        },
+        "16": {
+          "v05_vs_never": {
+            "n": 50,
+            "mean_pct": -5.651,
+            "ci95": [
+              -6.042,
+              -5.231
+            ],
+            "wilcoxon_p": 1.1451255561765988e-09
+          }
+        },
+        "32": {
+          "v05_vs_never": {
+            "n": 50,
+            "mean_pct": -17.496,
+            "ci95": [
+              -17.863,
+              -17.075
+            ],
+            "wilcoxon_p": 7.790492207218426e-10
+          }
+        }
+      },
+      "uncached": {
+        "5": {
+          "v05_vs_never": {
+            "n": 50,
+            "mean_pct": -9.665,
+            "ci95": [
+              -10.075,
+              -9.304
+            ],
+            "wilcoxon_p": 7.790492207218426e-10
+          }
+        },
+        "8": {
+          "v05_vs_never": {
+            "n": 50,
+            "mean_pct": -18.982,
+            "ci95": [
+              -19.63,
+              -18.343
+            ],
+            "wilcoxon_p": 7.790492207218426e-10
+          }
+        },
+        "16": {
+          "v05_vs_never": {
+            "n": 50,
+            "mean_pct": -49.213,
+            "ci95": [
+              -49.69,
+              -48.746
+            ],
+            "wilcoxon_p": 7.790492207218426e-10
+          }
+        },
+        "32": {
+          "v05_vs_never": {
+            "n": 50,
+            "mean_pct": -69.29,
+            "ci95": [
+              -69.715,
+              -68.852
+            ],
+            "wilcoxon_p": 7.790492207218426e-10
+          }
+        }
+      }
+    }
+  },
+  "live": {
+    "run_count": 10,
+    "total_reported_usd": 0.687288,
+    "total_recomputed_usd": 0.687287,
+    "max_run_cost_diff_usd": 5e-07,
+    "duplicate_calls": 0,
+    "errors": [],
+    "runs": [
+      {
+        "pair": "W2_sonnet_r1",
+        "slot": 1,
+        "arm": "v05_adaptive_strata_middleware",
+        "model": "claude-sonnet-5-6",
+        "strict": true,
+        "pin": null,
+        "http400": false,
+        "calls": 5,
+        "c0_cr": 0,
+        "c0_cw": 5025,
+        "rep_cost": 0.086935,
+        "recomp_cost": 0.086935,
+        "cost_diff": 2e-07,
+        "error": "",
+        "folds": 0,
+        "cp_tokens": [],
+        "schema_b": [
+          11868,
+          11868
+        ],
+        "total_in": 43367,
+        "cw": 16505,
+        "cr": 26850,
+        "out": 1130
+      },
+      {
+        "pair": "W2_sonnet_r1",
+        "slot": 2,
+        "arm": "v04_strata_middleware",
+        "model": "claude-sonnet-5-6",
+        "strict": true,
+        "pin": null,
+        "http400": false,
+        "calls": 5,
+        "c0_cr": 5025,
+        "c0_cw": 0,
+        "rep_cost": 0.03708,
+        "recomp_cost": 0.03708,
+        "cost_diff": 1e-07,
+        "error": "",
+        "folds": 0,
+        "cp_tokens": [],
+        "schema_b": [
+          11868,
+          11868
+        ],
+        "total_in": 31983,
+        "cw": 3579,
+        "cr": 28392,
+        "out": 1007
+      },
+      {
+        "pair": "W2_sonnet_r1",
+        "slot": 3,
+        "arm": "deepagents_vanilla",
+        "model": "claude-sonnet-5-6",
+        "strict": true,
+        "pin": null,
+        "http400": false,
+        "calls": 3,
+        "c0_cr": 0,
+        "c0_cw": 4183,
+        "rep_cost": 0.106022,
+        "recomp_cost": 0.106021,
+        "cost_diff": 5e-07,
+        "error": "",
+        "folds": 0,
+        "cp_tokens": [],
+        "schema_b": [
+          10588,
+          10588
+        ],
+        "total_in": 41796,
+        "cw": 23738,
+        "cr": 18050,
+        "out": 771
+      },
+      {
+        "pair": "W2_terra_r1",
+        "slot": 1,
+        "arm": "v05_adaptive_strata_middleware",
+        "model": "gpt-6.1-terra",
+        "strict": true,
+        "pin": null,
+        "http400": false,
+        "calls": 12,
+        "c0_cr": 0,
+        "c0_cw": 2640,
+        "rep_cost": 0.010995,
+        "recomp_cost": 0.010995,
+        "cost_diff": 4e-07,
+        "error": "",
+        "folds": 0,
+        "cp_tokens": [],
+        "schema_b": [
+          12216,
+          12216
+        ],
+        "total_in": 43732,
+        "cw": 4483,
+        "cr": 39213,
+        "out": 679
+      },
+      {
+        "pair": "W2_terra_r1",
+        "slot": 2,
+        "arm": "v04_strata_middleware",
+        "model": "gpt-6.1-terra",
+        "strict": true,
+        "pin": null,
+        "http400": false,
+        "calls": 10,
+        "c0_cr": 2640,
+        "c0_cw": 0,
+        "rep_cost": 0.008695,
+        "recomp_cost": 0.008695,
+        "cost_diff": 3e-07,
+        "error": "",
+        "folds": 0,
+        "cp_tokens": [],
+        "schema_b": [
+          12216,
+          12216
+        ],
+        "total_in": 38948,
+        "cw": 2674,
+        "cr": 36244,
+        "out": 702
+      },
+      {
+        "pair": "W2_terra_r1",
+        "slot": 3,
+        "arm": "deepagents_vanilla",
+        "model": "gpt-6.1-terra",
+        "strict": true,
+        "pin": null,
+        "http400": false,
+        "calls": 5,
+        "c0_cr": 0,
+        "c0_cw": 2232,
+        "rep_cost": 0.042862,
+        "recomp_cost": 0.042862,
+        "cost_diff": 4e-07,
+        "error": "",
+        "folds": 0,
+        "cp_tokens": [],
+        "schema_b": [
+          10878,
+          10878
+        ],
+        "total_in": 45328,
+        "cw": 31764,
+        "cr": 13549,
+        "out": 493
+      },
+      {
+        "pair": "T3_terra_r1",
+        "slot": 1,
+        "arm": "v05_adaptive_strata_middleware",
+        "model": "gpt-6.1-terra",
+        "strict": true,
+        "pin": 3,
+        "http400": false,
+        "calls": 27,
+        "c0_cr": 0,
+        "c0_cw": 3000,
+        "rep_cost": 0.032943,
+        "recomp_cost": 0.032943,
+        "cost_diff": 4e-07,
+        "error": "",
+        "folds": 2,
+        "cp_tokens": [
+          85,
+          85
+        ],
+        "schema_b": [
+          12336,
+          12336
+        ],
+        "total_in": 133806,
+        "cw": 13451,
+        "cr": 120274,
+        "out": 2007
+      },
+      {
+        "pair": "T3_terra_r1",
+        "slot": 2,
+        "arm": "v04_strata_middleware",
+        "model": "gpt-6.1-terra",
+        "strict": false,
+        "pin": 0,
+        "http400": false,
+        "calls": 32,
+        "c0_cr": 3000,
+        "c0_cw": 0,
+        "rep_cost": 0.072004,
+        "recomp_cost": 0.072004,
+        "cost_diff": 4e-07,
+        "error": "GraphRecursionError: Recursion limit of 56 reached without h",
+        "folds": 0,
+        "cp_tokens": [],
+        "schema_b": [
+          12336,
+          12336
+        ],
+        "total_in": 189811,
+        "cw": 40464,
+        "cr": 149251,
+        "out": 2773
+      },
+      {
+        "pair": "T3_terra_r1",
+        "slot": 3,
+        "arm": "deepagents_vanilla",
+        "model": "gpt-6.1-terra",
+        "strict": true,
+        "pin": 3,
+        "http400": false,
+        "calls": 14,
+        "c0_cr": 0,
+        "c0_cw": 2592,
+        "rep_cost": 0.051299,
+        "recomp_cost": 0.051299,
+        "cost_diff": 3e-07,
+        "error": "",
+        "folds": 0,
+        "cp_tokens": [],
+        "schema_b": [
+          10998,
+          10998
+        ],
+        "total_in": 297580,
+        "cw": 27529,
+        "cr": 270009,
+        "out": 669
+      },
+      {
+        "pair": "T3_sonnet_r1",
+        "slot": 1,
+        "arm": "v05_adaptive_strata_middleware",
+        "model": "claude-sonnet-5-6",
+        "strict": true,
+        "pin": 3,
+        "http400": false,
+        "calls": 14,
+        "c0_cr": 0,
+        "c0_cw": 5705,
+        "rep_cost": 0.238453,
+        "recomp_cost": 0.238453,
+        "cost_diff": 1e-07,
+        "error": "",
+        "folds": 2,
+        "cp_tokens": [
+          87,
+          84
+        ],
+        "schema_b": [
+          11959,
+          11959
+        ],
+        "total_in": 133827,
+        "cw": 24404,
+        "cr": 109393,
+        "out": 7602
+      }
+    ]
+  }
+}

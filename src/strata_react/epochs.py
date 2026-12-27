@@ -10,6 +10,8 @@ forks by organizing every prompt into four strictly ordered prefix bands:
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
 import json
@@ -22,6 +24,7 @@ import tiktoken
 from strata_react.types import EpochCheckpoint, HandleDigest
 
 MAX_CACHE_BREAKPOINTS = 4
+DEFAULT_MAX_CHECKPOINT_TOKENS = 90
 _CACHE_CONTROL_EPHEMERAL = {"type": "ephemeral"}
 _HANDLE_ID_RE = re.compile(r"\$h(?:_[a-zA-Z0-9_]+|\d+)")
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -46,6 +49,9 @@ DEFAULT_KERNEL_CONSTITUTION = (
     '- dp.aggregate(source, op="count|sum|unique|group_count", field=None)\n'
     '- dp.join(left, right, on=None, how="inner", right_on=None)\n'
     "- dp.diff(left, right, context_lines=2)\n"
+    "  v2: aggregate(+min|max|mean|median|p95|p99|stats,group_by,where); "
+    "dp.top_k/sort_by; AST dp.compute(expr,vars); dp.render_template(template,vars); "
+    'dotted "$n1.field" refs (e.g. group_by->compute).\n'
     '4. Terminal node outputs <= 2KB are auto-shown in full as `[inline]`; do NOT call '
     "`inspect_handle` on handles already marked `[inline]`. Use "
     '`inspect_handle(handle_id, query="", start=0, limit=30)` only for non-inlined handles '
@@ -281,6 +287,566 @@ def _wire_shift_fold_positive(
     return net > 0.0
 
 
+_PINNED_ID_RE = re.compile(
+    r"\b(?:"
+    r"[A-Z][A-Z0-9]+(?:-[A-Z0-9]+){1,}"
+    r"|[A-Z][A-Z0-9]+(?:_[A-Z0-9]+){1,}"
+    r")\b"
+)
+_PINNED_ID_NOISE = frozenset(
+    {
+        "TEST_STATUS",
+        "HTTP_ERROR",
+        "STRATA_DP_DAG",
+        "OFFLOADED_TOOL",
+        "EAG_REPORT",
+        "GUARD_TRIPPED",
+        "DIAG_HINT",
+        "BATCH_HINT",
+        "TOOL_CALL",
+        "TOOL_CALLS",
+        "JSON_SELECT",
+        "FILTER_LINES",
+        "REGEX_EXTRACT",
+        "MULTI-PHASE",
+        "LONG-HORIZON",
+        "SHORT-HORIZON",
+        "FOLLOW-UP",
+        "READ-ONLY",
+        "WRITE-ONLY",
+        "END-TO-END",
+        "DATA-PLANE",
+        "CONTROL-PLANE",
+        "ZERO-TOKEN",
+        "PASS-BY",
+        "IN-MEMORY",
+        "NON-EMPTY",
+        "NOT-ERROR",
+        "AUTO-COMMIT",
+        "PRE-PATCH",
+        "POST-FOLD",
+        "EARLY-PINNED",
+    }
+)
+_EDIT_OP_NAMES = frozenset(
+    {"edit", "edit_file", "write", "write_file", "multi_edit", "apply_patch", "patch"}
+)
+# Matches alphanumeric + hyphen/underscore/dot values (preserves e.g. GRANT-V2-8843, rev-2026-q4).
+_SCALAR_KV_RE = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_./-]{0,20})\s*[=:]\s*([A-Za-z0-9][A-Za-z0-9_./+-]{0,23}%?)\b"
+)
+_PY_ASSIGN_RE = re.compile(r"(?m)^\s*([A-Za-z_][A-Za-z0-9_]{0,24})\s*=\s*(['\"]?[A-Za-z0-9_./+-]{1,20}['\"]?)\s*(?:#.*)?$")
+_SCALAR_STOP_KEYS = frozenset(
+    {
+        "ts",
+        "time",
+        "id",
+        "sha",
+        "sha256",
+        "limit",
+        "start",
+        "offset",
+        "items",
+        "folded",
+        "wall_ms",
+        "crit_ms",
+        "byte_size",
+        "offloaded",
+        "completed",
+        "skipped",
+        "epoch",
+        "lines",
+        "preview",
+        "schema",
+        "ids",
+        "edits",
+        "h",
+        "vals",
+        "done",
+        "route",
+        "endpoint",
+        "svc",
+        "note",
+        "detail",
+        "args",
+        "tool_calls",
+        "kind",
+        "uri",
+    }
+)
+_KEY_LIST_RE = re.compile(r"keys=\[([^\]]+)\]")
+_EDITED_FILE_RE = re.compile(r"(?:edited|wrote|patched)\s+([^\s,;]+)", re.IGNORECASE)
+_INLINE_TAG_RE = re.compile(r"\[inline\]", re.IGNORECASE)
+_PASS_FAIL_RE = re.compile(r"\b(?:TEST_STATUS|VERIFY)=(PASS|FAIL)\b")
+_UPPER_CODE_VAL_RE = re.compile(r"^[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)+$")
+
+
+def _is_meaningful_pinned_id(token: str) -> bool:
+    if len(token) < 5 or token in _PINNED_ID_NOISE:
+        return False
+    if token.startswith(("STRATA_", "CHECKPOINT_", "EPOCH_", "TOOL_", "REQUIRED_")):
+        return False
+    # Reject pure-letter hyphenated English adjectives/headers (e.g. MULTI-PHASE, FOLLOW-UP)
+    # unless they use underscore config constant style (e.g. DLQ_ENABLED) or contain a digit.
+    has_digit = any(ch.isdigit() for ch in token)
+    if "-" in token and not has_digit:
+        return False
+    if "_" in token and not has_digit:
+        # Keep short uppercase config flags like DLQ_ENABLED / MAX_RETRIES only if <= 24 chars
+        # and not generic sentence noise.
+        return len(token) <= 24 and len(token.split("_")) <= 3
+    return has_digit
+
+
+def extract_pinned_ids(texts: Sequence[str], *, limit: int = 8) -> list[str]:
+    """Extract unique pinned uppercase IDs, ranking digit-bearing IDs ahead of constants."""
+    digit_ids: list[str] = []
+    const_ids: list[str] = []
+    seen: set[str] = set()
+    for txt in texts:
+        if not txt:
+            continue
+        for match in _PINNED_ID_RE.findall(txt):
+            if match in seen or not _is_meaningful_pinned_id(match):
+                continue
+            seen.add(match)
+            if any(ch.isdigit() for ch in match):
+                digit_ids.append(match)
+            else:
+                const_ids.append(match)
+    return [*digit_ids, *const_ids][:limit]
+
+
+def extract_file_edit_clues(
+    messages: Sequence[BaseMessage],
+    explicit_clues: Sequence[str] = (),
+    *,
+    limit: int = 4,
+) -> list[str]:
+    """Extract compact file edit/write clues from explicit history and tool_calls."""
+    seen: set[str] = set()
+    out: list[str] = []
+
+    def _add(clue: str) -> None:
+        clean = _normalize_single_line(clue)
+        if not clean or clean in seen:
+            return
+        seen.add(clean)
+        out.append(clean)
+
+    for c in explicit_clues:
+        _add(c)
+
+    for msg in messages:
+        if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None):
+            for tc in msg.tool_calls:
+                name = str(tc.get("name") or "").lower()
+                args = tc.get("args") or {}
+                if not isinstance(args, Mapping):
+                    continue
+                if name in _EDIT_OP_NAMES or "edit" in name or "write" in name or "patch" in name:
+                    fpath = str(args.get("file_path") or args.get("path") or "").strip()
+                    if fpath:
+                        verb = "write" if "write" in name else "edit"
+                        _add(f"{verb}:{fpath}")
+                    elif name == "execute_eag":
+                        for nd in args.get("nodes") or ():
+                            if isinstance(nd, Mapping):
+                                op = str(nd.get("op") or "").lower()
+                                nd_args = nd.get("args") or {}
+                                if op in _EDIT_OP_NAMES and isinstance(nd_args, Mapping):
+                                    np = str(nd_args.get("file_path") or nd_args.get("path") or "").strip()
+                                    if np:
+                                        _add(f"{op}:{np}")
+        elif isinstance(msg, ToolMessage):
+            txt = _extract_plain_text(msg.content)
+            for m in _EDITED_FILE_RE.findall(txt):
+                if "/" in m or "." in m:
+                    _add(f"edit:{m}")
+
+    return out[-limit:] if len(out) > limit else out
+
+
+def _compact_handle_schema(digest: HandleDigest, *, max_keys: int = 4) -> str:
+    hid = digest.handle_id if digest.handle_id.startswith("$") else f"${digest.handle_id}"
+    m = _KEY_LIST_RE.search(digest.schema_summary or "")
+    if m:
+        raw_keys = [
+            k.strip()
+            for k in m.group(1).split(",")
+            if k.strip() and not k.strip().startswith("+")
+        ]
+        shown = ",".join(raw_keys[:max_keys])
+        return f"{hid}:{digest.kind}({digest.item_count})[{shown}]"
+    return f"{hid}:{digest.kind}({digest.item_count})"
+
+
+def _norm_hid(raw: str) -> str:
+    s = raw.strip()
+    return s[1:] if s.startswith("$") else s
+
+
+def extract_handle_schemas(
+    handle_ids: Sequence[str],
+    handle_store: Any | None,
+    *,
+    fallback_texts: Sequence[str] = (),
+    max_handles: int = 4,
+    max_keys: int = 4,
+    prefer_recent: bool = True,
+) -> list[str]:
+    """Return compact recency-ordered `$hN:kind(n)[k1,k2,...]` schemas from HandleStore."""
+    raw_order: list[str] = []
+    for raw_hid in handle_ids:
+        hid = _norm_hid(raw_hid)
+        if hid:
+            raw_order.append(hid)
+    if fallback_texts:
+        for txt in fallback_texts:
+            for match in _HANDLE_ID_RE.findall(txt):
+                raw_order.append(_norm_hid(match))
+
+    # Deduplicate keeping most-recent occurrence order when prefer_recent=True.
+    if prefer_recent:
+        seen_rev: set[str] = set()
+        dedup_rev: list[str] = []
+        for hid in reversed(raw_order):
+            if hid not in seen_rev:
+                seen_rev.add(hid)
+                dedup_rev.append(hid)
+        ordered_ids = list(reversed(dedup_rev[:max_handles]))
+    else:
+        seen: set[str] = set()
+        ordered_ids = []
+        for hid in raw_order:
+            if hid not in seen:
+                seen.add(hid)
+                ordered_ids.append(hid)
+        ordered_ids = ordered_ids[:max_handles]
+
+    if not ordered_ids and handle_store is not None and hasattr(handle_store, "list_digests"):
+        try:
+            return [
+                _compact_handle_schema(d, max_keys=max_keys)
+                for d in list(handle_store.list_digests())[-max_handles:]
+            ]
+        except Exception:
+            return []
+
+    rendered: list[str] = []
+    for hid in ordered_ids:
+        if handle_store is not None and hasattr(handle_store, "has"):
+            try:
+                if handle_store.has(hid):
+                    digest = handle_store.get_digest(hid)
+                    rendered.append(_compact_handle_schema(digest, max_keys=max_keys))
+                    continue
+            except Exception:
+                pass
+        rendered.append(f"${hid}")
+    return rendered[:max_handles]
+
+
+def _is_valid_scalar_value(val: str) -> bool:
+    low = val.lower()
+    if low in {"pass", "fail", "ok", "true", "false"}:
+        return True
+    if any(ch.isdigit() for ch in val):
+        return True
+    if _UPPER_CODE_VAL_RE.match(val):
+        return True
+    return False
+
+
+def _parse_scalars_from_text(txt: str) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for verdict in _PASS_FAIL_RE.findall(txt):
+        pairs.append(("TEST", verdict))
+    for k, v in _SCALAR_KV_RE.findall(txt):
+        kl = k.lower()
+        if kl in _SCALAR_STOP_KEYS or kl in {"wall_ms", "crit_ms"}:
+            continue
+        if kl in {"ok", "error", "retry_storm"} and v.lower() in {"true", "false"}:
+            continue
+        if not _is_valid_scalar_value(v):
+            continue
+        pairs.append((k, v))
+    if any(m in txt for m in ('"count"', '"sum"', '"max"', '"min"', '"avg"', '"value"', '"result"')):
+        for k, v in re.findall(
+            r'"(count|sum|max|min|avg|mean|p99_ms|eviction_pct|value|status|total)"\s*:\s*([+-]?\d+(?:\.\d+)?)',
+            txt,
+        ):
+            pairs.append((k, v))
+    return pairs
+
+
+def extract_inline_scalars(
+    messages: Sequence[BaseMessage],
+    *,
+    carry_forward_scalars: Sequence[str] = (),
+    limit: int = 6,
+) -> list[str]:
+    """Extract compact scalar outputs chronologically, invalidating stale pre-patch values.
+
+    When an `edit`/`write`/`patch` tool call modifies a file:
+    - Updated simple assignments (`key = val`) found in `new_string`/`content` replace
+      any older value for `key` (preventing stale `backoff_base=0` after patching to `3`).
+    - Pre-edit `backoff_base`/`dlq_enabled` style scalars whose keys appear in the edited
+      snippet (`old_string`) without a newer value are invalidated rather than carried forward.
+    """
+    latest_by_key: dict[str, str] = {}
+    key_order: list[str] = []
+
+    def _set_kv(k: str, v: str) -> None:
+        kl = k.lower()
+        if kl in latest_by_key:
+            key_order.remove(kl)
+        latest_by_key[kl] = f"{k}={v}"
+        key_order.append(kl)
+
+    def _drop_key(k: str) -> None:
+        kl = k.lower()
+        if kl in latest_by_key:
+            del latest_by_key[kl]
+            key_order.remove(kl)
+
+    # Seed from carry-forward scalars (oldest chronological layer).
+    for item in carry_forward_scalars:
+        if "=" in item:
+            ck, cv = item.split("=", 1)
+            ck_clean, cv_clean = ck.strip(), cv.strip()
+            if ck_clean and cv_clean and _is_valid_scalar_value(cv_clean):
+                _set_kv(ck_clean, cv_clean)
+
+    # Walk messages strictly chronologically so newer observations and patches supersede older ones.
+    for msg in messages:
+        if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None):
+            for tc in msg.tool_calls:
+                name = str(tc.get("name") or "").lower()
+                args = tc.get("args") or {}
+                if not isinstance(args, Mapping):
+                    continue
+                if name in _EDIT_OP_NAMES or "edit" in name or "write" in name or "patch" in name:
+                    old_s = str(args.get("old_string") or "")
+                    new_s = str(args.get("new_string") or args.get("content") or "")
+                    # Invalidate pre-edit keys mentioned in old_string.
+                    for ok_k, _ in _PY_ASSIGN_RE.findall(old_s):
+                        _drop_key(ok_k)
+                    # Record post-edit assignments from new_string / content.
+                    for nk, nv in _PY_ASSIGN_RE.findall(new_s):
+                        nv_clean = nv.strip("'\"")
+                        if _is_valid_scalar_value(nv_clean):
+                            _set_kv(nk, nv_clean)
+        elif isinstance(msg, ToolMessage):
+            txt = _extract_plain_text(msg.content)
+            if not txt:
+                continue
+            is_compact_or_inline = bool(_INLINE_TAG_RE.search(txt)) or len(txt) <= 400
+            if is_compact_or_inline or "TEST_STATUS=" in txt or "VERIFY=" in txt or "MIGRATION_GRANT=" in txt:
+                for k, v in _parse_scalars_from_text(txt):
+                    _set_kv(k, v)
+            else:
+                # Even on longer logs/previews, still supersede `key=val` if the key is already tracked
+                # or extract exact aggregate JSON scalars.
+                for k, v in _parse_scalars_from_text(txt):
+                    if k.lower() in latest_by_key or k in {"TEST", "count", "sum", "max", "min", "avg", "mean"}:
+                        _set_kv(k, v)
+
+    # Return most-recently updated scalars first (highest freshness).
+    recent_keys = list(reversed(key_order[-limit:]))
+    return [latest_by_key[k] for k in recent_keys]
+
+
+@dataclass(frozen=True)
+class StructuredCheckpointResult:
+    """Deterministic `<= max_tokens` structured checkpoint plus audit fields."""
+
+    text: str
+    token_count: int
+    pinned_ids: tuple[str, ...]
+    edit_clues: tuple[str, ...]
+    handle_schemas: tuple[str, ...]
+    inline_scalars: tuple[str, ...]
+    encoding_name: str
+
+
+def build_structured_checkpoint(
+    *,
+    epoch_id: int,
+    folded_messages: Sequence[BaseMessage],
+    handle_store: Any | None = None,
+    handle_ids: Sequence[str] | None = None,
+    original_goal: str = "",
+    edited_files: Sequence[str] = (),
+    completed_subgoal: str = "",
+    carry_forward_ids: Sequence[str] = (),
+    carry_forward_edits: Sequence[str] = (),
+    carry_forward_handles: Sequence[str] = (),
+    carry_forward_scalars: Sequence[str] = (),
+    header_prefix: str = "[EPOCH {epoch_id}]",
+    max_tokens: int = DEFAULT_MAX_CHECKPOINT_TOKENS,
+    encoding_name: str = "cl100k_base",
+) -> StructuredCheckpointResult:
+    """Deterministically pack structured facts into strictly `<= max_tokens` (default 90).
+
+    Balanced two-pass reservation preserves:
+      1. Pinned uppercase IDs/checklist tokens (digit-bearing IDs ranked ahead of header words)
+      2. File edit clues (latest edited/written paths)
+      3. Recency-ordered active `$hN:kind(n)[k1,k2]` handle schemas from `HandleStore`
+      4. Chronologically freshest inline scalar outputs (full `GRANT-V2-8843` values preserved;
+         pre-patch config scalars invalidated/superseded after file edits)
+    """
+    cap = max(24, int(max_tokens))
+    msg_texts = [
+        _extract_plain_text(strip_bound_reasoning_blocks(m).content) for m in folded_messages
+    ]
+    pinned = extract_pinned_ids([*carry_forward_ids, original_goal, *msg_texts], limit=8)
+    edits = extract_file_edit_clues(folded_messages, [*carry_forward_edits, *edited_files], limit=4)
+
+    # Combine carry-forward + newly referenced handles with NEWEST handles winning recency.
+    all_hids: list[str] = []
+    for raw in carry_forward_handles:
+        for m in (_HANDLE_ID_RE.findall(raw) or [raw]):
+            nid = _norm_hid(m)
+            if nid:
+                all_hids.append(nid)
+    for raw in handle_ids or ():
+        for m in (_HANDLE_ID_RE.findall(raw) or [raw]):
+            nid = _norm_hid(m)
+            if nid:
+                all_hids.append(nid)
+    for txt in msg_texts:
+        for m in _HANDLE_ID_RE.findall(txt):
+            all_hids.append(_norm_hid(m))
+
+    schemas = extract_handle_schemas(
+        all_hids,
+        handle_store,
+        max_handles=4,
+        max_keys=4,
+        prefer_recent=True,
+    )
+    scalars = extract_inline_scalars(
+        folded_messages,
+        carry_forward_scalars=carry_forward_scalars,
+        limit=6,
+    )
+    subgoal_clean = _normalize_single_line(completed_subgoal)[:28] if completed_subgoal else ""
+    header = header_prefix.format(epoch_id=epoch_id)
+
+    kept_ids: list[str] = []
+    kept_edits: list[str] = []
+    kept_schemas: list[str] = []
+    kept_scalars: list[str] = []
+    kept_subgoal = ""
+
+    def _compact_edit(item: str) -> str:
+        if "/" in item:
+            prefix, path_part = item.split(":", 1) if ":" in item else ("edit", item)
+            segs = [s for s in path_part.split("/") if s]
+            return f"{prefix}:{segs[-1]}" if segs else item
+        return item
+
+    def _slim_schema(item: str, max_k: int = 2) -> str:
+        if "[" not in item or not item.endswith("]"):
+            return item
+        head, rest = item.split("[", 1)
+        keys = [k.strip() for k in rest[:-1].split(",") if k.strip()]
+        return f"{head}[{','.join(keys[:max_k])}]" if keys else head
+
+    def _render(
+        ids_: list[str],
+        ed_: list[str],
+        sc_: list[str],
+        val_: list[str],
+        sg_: str,
+    ) -> str:
+        parts = [header]
+        if ids_:
+            parts.append("ids=" + ",".join(ids_))
+        if ed_:
+            parts.append("edits=" + ",".join(ed_))
+        if sc_:
+            parts.append("h=" + ";".join(sc_))
+        if val_:
+            parts.append("vals=" + ",".join(val_))
+        if sg_:
+            parts.append("done=" + sg_)
+        return " | ".join(parts)
+
+    def _fits(text: str) -> bool:
+        return count_tokens(text, encoding_name) <= cap
+
+    # Pass 1: guaranteed balanced slots across all 4 categories (up to 2 each, 3 IDs if compact).
+    for item in pinned[:2]:
+        cand = [*kept_ids, item]
+        if _fits(_render(cand, kept_edits, kept_schemas, kept_scalars, kept_subgoal)):
+            kept_ids = cand
+    for item in edits[:2]:
+        cand = [*kept_edits, _compact_edit(item)]
+        if _fits(_render(kept_ids, cand, kept_schemas, kept_scalars, kept_subgoal)):
+            kept_edits = cand
+    for item in schemas[:2]:
+        cand = [*kept_schemas, _slim_schema(item, max_k=2)]
+        if _fits(_render(kept_ids, kept_edits, cand, kept_scalars, kept_subgoal)):
+            kept_schemas = cand
+        else:
+            cand_slim = [*kept_schemas, item.split("[", 1)[0]]
+            if _fits(_render(kept_ids, kept_edits, cand_slim, kept_scalars, kept_subgoal)):
+                kept_schemas = cand_slim
+    for item in scalars[:2]:
+        cand = [*kept_scalars, item]
+        if _fits(_render(kept_ids, kept_edits, kept_schemas, cand, kept_subgoal)):
+            kept_scalars = cand
+
+    # Pass 2: opportunistic fill (prioritize remaining digit-bearing pinned IDs, then schemas/scalars).
+    for item in pinned[2:6]:
+        cand = [*kept_ids, item]
+        if _fits(_render(cand, kept_edits, kept_schemas, kept_scalars, kept_subgoal)):
+            kept_ids = cand
+    for idx_s in range(len(kept_schemas)):
+        full_item = schemas[idx_s]
+        if kept_schemas[idx_s] != full_item:
+            trial = list(kept_schemas)
+            trial[idx_s] = full_item
+            if _fits(_render(kept_ids, kept_edits, trial, kept_scalars, kept_subgoal)):
+                kept_schemas = trial
+    for item in edits[2:3]:
+        cand = [*kept_edits, _compact_edit(item)]
+        if _fits(_render(kept_ids, cand, kept_schemas, kept_scalars, kept_subgoal)):
+            kept_edits = cand
+    for item in schemas[2:4]:
+        cand = [*kept_schemas, _slim_schema(item, max_k=2)]
+        if _fits(_render(kept_ids, kept_edits, cand, kept_scalars, kept_subgoal)):
+            kept_schemas = cand
+        else:
+            cand_slim = [*kept_schemas, item.split("[", 1)[0]]
+            if _fits(_render(kept_ids, kept_edits, cand_slim, kept_scalars, kept_subgoal)):
+                kept_schemas = cand_slim
+    for item in scalars[2:6]:
+        cand = [*kept_scalars, item]
+        if _fits(_render(kept_ids, kept_edits, kept_schemas, cand, kept_subgoal)):
+            kept_scalars = cand
+    if subgoal_clean and _fits(_render(kept_ids, kept_edits, kept_schemas, kept_scalars, subgoal_clean)):
+        kept_subgoal = subgoal_clean
+
+    final_text = _render(kept_ids, kept_edits, kept_schemas, kept_scalars, kept_subgoal)
+    tok_count = count_tokens(final_text, encoding_name)
+    while tok_count > cap and len(final_text) > len(header):
+        final_text = final_text[: max(len(header), len(final_text) - 8)].rstrip()
+        tok_count = count_tokens(final_text, encoding_name)
+
+    return StructuredCheckpointResult(
+        text=final_text,
+        token_count=tok_count,
+        pinned_ids=tuple(kept_ids),
+        edit_clues=tuple(kept_edits),
+        handle_schemas=tuple(kept_schemas),
+        inline_scalars=tuple(kept_scalars),
+        encoding_name=encoding_name,
+    )
+
+
 class StratifiedContextManager:
     """Radix-invariant 4-band context manager with append-only Epoch Folding."""
 
@@ -302,6 +868,15 @@ class StratifiedContextManager:
         fold_cache_hit_weight: float = 0.1,
         fold_write_weight: float = 1.25,
         fold_account_for_tail_shift: bool = False,
+        enable_adaptive_horizon: bool = False,
+        use_structured_checkpoints: bool = False,
+        max_checkpoint_tokens: int = DEFAULT_MAX_CHECKPOINT_TOKENS,
+        fold_safety_margin_ratio: float = 0.15,
+        fold_min_safety_margin_tokens: float = 120.0,
+        max_turns: int = 30,
+        provider_or_model: str | None = None,
+        breakpoint_pinned_tier1: bool = True,
+        handle_store: Any | None = None,
         _tier0_override: str | None = None,
         _pinned_task_message: HumanMessage | None = None,
         _tier1_checkpoints: list[EpochCheckpoint] | None = None,
@@ -331,6 +906,20 @@ class StratifiedContextManager:
         self.fold_cache_hit_weight = fold_cache_hit_weight
         self.fold_write_weight = fold_write_weight
         self.fold_account_for_tail_shift = fold_account_for_tail_shift
+        self.enable_adaptive_horizon = bool(enable_adaptive_horizon)
+        self.use_structured_checkpoints = bool(use_structured_checkpoints)
+        self.max_checkpoint_tokens = max(24, int(max_checkpoint_tokens))
+        self.fold_safety_margin_ratio = float(fold_safety_margin_ratio)
+        self.fold_min_safety_margin_tokens = float(fold_min_safety_margin_tokens)
+        self.max_turns = max(1, int(max_turns))
+        self.provider_or_model = provider_or_model
+        self.breakpoint_pinned_tier1 = bool(breakpoint_pinned_tier1)
+        self.handle_store = handle_store
+        self._total_ai_turns: int = 0
+        self._carry_ids: list[str] = []
+        self._carry_edits: list[str] = []
+        self._carry_handles: list[str] = []
+        self._carry_scalars: list[str] = []
 
         self._tier0_text: str = (
             _tier0_override
@@ -442,6 +1031,7 @@ class StratifiedContextManager:
         self._tier2_messages.append(message)
         if isinstance(message, AIMessage):
             self._ai_turns_in_epoch += 1
+            self._total_ai_turns += 1
 
     def append_checkpoint(self, checkpoint: EpochCheckpoint) -> str:
         """Append an immutable rendered checkpoint block to Tier 1."""
@@ -627,6 +1217,53 @@ class StratifiedContextManager:
         if self.keep_tail_on_auto_fold and not _split_tail_group(self._tier2_messages)[0]:
             return False
         if self.fold_account_for_tail_shift:
+            if self.enable_adaptive_horizon:
+                from strata_react.physics import (
+                    FoldingProviderEconomics,
+                    infer_observable_phase,
+                    should_fold_epoch_adaptive,
+                )
+
+                econ = FoldingProviderEconomics(
+                    name=self.provider_or_model or "custom",
+                    cache_read_price_per_m=self.fold_cache_hit_weight,
+                    cache_write_price_per_m=self.fold_write_weight,
+                    input_price_per_m=self.fold_write_weight,
+                    output_price_per_m=self.fold_write_weight,
+                    encoding_name=self.encoding_name,
+                )
+                tool_names: list[str] = []
+                tool_outputs: list[str] = []
+                for msg in self._tier2_messages:
+                    if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None):
+                        for tc in msg.tool_calls:
+                            tool_names.append(str(tc.get("name") or ""))
+                    elif isinstance(msg, ToolMessage):
+                        tool_outputs.append(_extract_plain_text(msg.content))
+                phase = infer_observable_phase(tool_names, tool_outputs)
+                prompt_text = (
+                    _extract_plain_text(self._pinned_task_message.content)
+                    if self._pinned_task_message is not None
+                    else ""
+                )
+                dec = should_fold_epoch_adaptive(
+                    droppable_tokens=accounting["droppable_tokens"],
+                    shifted_tokens=accounting["shifted_tokens"],
+                    prior_tier1_tokens=accounting["prior_tier1_tokens"],
+                    checkpoint_tokens=fold_checkpoint_tokens,
+                    expected_remaining_turns=expected_remaining_turns,
+                    economics=econ,
+                    safety_margin_ratio=self.fold_safety_margin_ratio,
+                    min_safety_margin_tokens=self.fold_min_safety_margin_tokens,
+                    min_droppable_tokens=0,
+                    breakpoint_pinned_tier1=self.breakpoint_pinned_tier1,
+                    enable_adaptive_horizon=True,
+                    turn=max(1, self._total_ai_turns),
+                    prompt_text=prompt_text,
+                    phase=phase,
+                    max_turns=self.max_turns,
+                )
+                return dec.should_fold
             return _wire_shift_fold_positive(
                 droppable_tokens=accounting["droppable_tokens"],
                 shifted_tokens=accounting["shifted_tokens"],
@@ -736,7 +1373,35 @@ class StratifiedContextManager:
             active_handles=resolved_handles,
             next_objective=resolved_next,
         )
-        self.append_checkpoint(checkpoint)
+        if self.use_structured_checkpoints:
+            prompt_text = (
+                _extract_plain_text(self._pinned_task_message.content)
+                if self._pinned_task_message is not None
+                else ""
+            )
+            cp_res = build_structured_checkpoint(
+                epoch_id=epoch_id,
+                folded_messages=older_msgs,
+                handle_store=self.handle_store,
+                handle_ids=resolved_handles,
+                original_goal=prompt_text,
+                completed_subgoal=resolved_subgoal,
+                carry_forward_ids=self._carry_ids,
+                carry_forward_edits=self._carry_edits,
+                carry_forward_handles=self._carry_handles,
+                carry_forward_scalars=self._carry_scalars,
+                header_prefix="[EPOCH {epoch_id}]",
+                max_tokens=self.max_checkpoint_tokens,
+                encoding_name=self.encoding_name,
+            )
+            self._carry_ids = list(dict.fromkeys([*self._carry_ids, *cp_res.pinned_ids]))[:8]
+            self._carry_edits = list(dict.fromkeys([*self._carry_edits, *cp_res.edit_clues]))[-4:]
+            self._carry_handles = list(dict.fromkeys([*self._carry_handles, *cp_res.handle_schemas]))[-4:]
+            self._carry_scalars = list(cp_res.inline_scalars)[:6]
+            self._tier1_checkpoints.append(_snapshot_checkpoint(checkpoint))
+            self._tier1_blocks.append(cp_res.text)
+        else:
+            self.append_checkpoint(checkpoint)
         self._tier2_messages = retained_tail
         self._ai_turns_in_epoch = 0
         return _snapshot_checkpoint(checkpoint)
@@ -761,6 +1426,15 @@ class StratifiedContextManager:
             fold_cache_hit_weight=self.fold_cache_hit_weight,
             fold_write_weight=self.fold_write_weight,
             fold_account_for_tail_shift=self.fold_account_for_tail_shift,
+            enable_adaptive_horizon=self.enable_adaptive_horizon,
+            use_structured_checkpoints=self.use_structured_checkpoints,
+            max_checkpoint_tokens=self.max_checkpoint_tokens,
+            fold_safety_margin_ratio=self.fold_safety_margin_ratio,
+            fold_min_safety_margin_tokens=self.fold_min_safety_margin_tokens,
+            max_turns=self.max_turns,
+            provider_or_model=self.provider_or_model,
+            breakpoint_pinned_tier1=self.breakpoint_pinned_tier1,
+            handle_store=self.handle_store,
             _tier0_override=self._tier0_text,
             _pinned_task_message=self._pinned_task_message if share_tier1 else None,
             _tier1_checkpoints=self._tier1_checkpoints if share_tier1 else [],
@@ -778,9 +1452,16 @@ class StratifiedContextManager:
 
 __all__ = [
     "DEFAULT_KERNEL_CONSTITUTION",
+    "DEFAULT_MAX_CHECKPOINT_TOKENS",
     "LEAF_SUBAGENT_TIER1_5_CONTRACT",
     "MAX_CACHE_BREAKPOINTS",
     "StratifiedContextManager",
+    "StructuredCheckpointResult",
+    "build_structured_checkpoint",
     "count_tokens",
+    "extract_file_edit_clues",
+    "extract_handle_schemas",
+    "extract_inline_scalars",
+    "extract_pinned_ids",
     "strip_bound_reasoning_blocks",
 ]

@@ -3,8 +3,30 @@ import json,asyncio
 import pytest,httpx
 from unittest.mock import patch
 from . import run
-from .run import Bench,L,W
+from .run import Bench,L,W,create_strata_agent as create_agent
 from benchmarks.live_models import LiveDirectOpenAIChatModel
+
+def legacy_graph(**kwargs):
+    """Expose the v0.4 envelope hook used by the frozen W5 instrumentation."""
+    graph = create_agent(**kwargs, enable_continuous_dag=False,
+                         enable_one_turn_leaf_commit=False, enable_transactions=False)
+    pool = graph.strata_subagent_pool
+    run_internal = pool._run_single_subagent_internal
+
+    async def envelope(*args, **kwargs):
+        result, _, _, _, overlay = await run_internal(*args, **kwargs)
+        assert overlay is None
+        return result
+
+    async def dispatch(*args, **kwargs):
+        # The barrier consumes only the envelope and overlay. This test records
+        # calls via the scripted transport, not via the new scheduler metrics.
+        result = await pool._run_single_subagent(*args, **kwargs)
+        return result, 0, "offline", False, None
+
+    pool._run_single_subagent = envelope
+    pool._run_single_subagent_internal = dispatch
+    return graph
 
 def replay(case,mode='combo'):
     counts={}
@@ -57,7 +79,7 @@ def replay(case,mode='combo'):
                 f.write_text(f.read_text().replace(old,new))
         return s
     b.fixture=varied
-    with patch.object(httpx.AsyncClient,'send',respond):
+    with patch.object(httpx.AsyncClient,'send',respond), patch.object(run,'create_strata_agent',legacy_graph):
         result=b.run()
     assert not result['error'],result['reasons']
     return result

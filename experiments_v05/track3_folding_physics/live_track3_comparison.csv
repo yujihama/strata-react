@@ -1,0 +1,11 @@
+pair_id,order_slot,model_name,workload_id,architecture,strict_task_success,pinned_recall_of_3,call_count,folds_applied,total_input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,server_cache_hit_rate,cost_usd,wall_total_ms,http_400_error,max_cp_tokens
+W2_sonnet_r1,1,claude-sonnet-5-6,W2_log_triage_200kb,v05_adaptive_strata_middleware,True,,5,0,43367,26850,16505,1130,0.619134,0.086935,12339.94,False,0
+W2_sonnet_r1,2,claude-sonnet-5-6,W2_log_triage_200kb,v04_strata_middleware,True,,5,0,31983,28392,3579,1007,0.887722,0.03708,10194.27,False,0
+W2_sonnet_r1,3,claude-sonnet-5-6,W2_log_triage_200kb,deepagents_vanilla,True,,3,0,41796,18050,23738,771,0.43186,0.106022,7094.31,False,0
+W2_terra_r1,1,gpt-6.1-terra,W2_log_triage_200kb,v05_adaptive_strata_middleware,True,,12,0,43732,39213,4483,679,0.896666,0.010995,27707.65,False,0
+W2_terra_r1,2,gpt-6.1-terra,W2_log_triage_200kb,v04_strata_middleware,True,,10,0,38948,36244,2674,702,0.930574,0.008695,23861.34,False,0
+W2_terra_r1,3,gpt-6.1-terra,W2_log_triage_200kb,deepagents_vanilla,True,,5,0,45328,13549,31764,493,0.29891,0.042862,14112.23,False,0
+T3_terra_r1,1,gpt-6.1-terra,T3_marathon_15t_drift,v05_adaptive_strata_middleware,True,3,27,2,133806,120274,13451,2007,0.898869,0.032943,77975.88,False,85
+T3_terra_r1,2,gpt-6.1-terra,T3_marathon_15t_drift,v04_strata_middleware,False,0,32,0,189811,149251,40464,2773,0.786314,0.072004,90382.16,False,0
+T3_terra_r1,3,gpt-6.1-terra,T3_marathon_15t_drift,deepagents_vanilla,True,3,14,0,297580,270009,27529,669,0.907349,0.051299,34093.68,False,0
+T3_sonnet_r1,1,claude-sonnet-5-6,T3_marathon_15t_drift,v05_adaptive_strata_middleware,True,3,14,2,133827,109393,24404,7602,0.817421,0.238453,54001.16,False,87
