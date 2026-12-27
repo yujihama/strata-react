@@ -15,7 +15,18 @@ import json
 import re
 import time
 from collections import defaultdict, deque
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
+
+from strata_react.futures import (
+    EvidenceLedger,
+    IdempotentWriteGuard,
+    classify_tool_safety,
+    normalize_target_key,
+    sha256_bytes,
+    sha256_file,
+    sha256_text,
+)
 
 from strata_react.handles import (
     HandleStore,
@@ -283,6 +294,120 @@ def _is_langchain_tool(obj: Any) -> bool:
     return (hasattr(obj, "ainvoke") or hasattr(obj, "invoke")) and not inspect.isfunction(obj)
 
 
+def _extract_target_key(kwargs: dict[str, Any]) -> str:
+    for key in ("file_path", "path", "rel_path", "target", "filename", "file"):
+        val = kwargs.get(key)
+        if isinstance(val, str) and val.strip():
+            return normalize_target_key(val)
+    return ""
+
+
+def _resolve_workspace_file(root_dir: Path | None, target_key: str) -> Path | None:
+    if root_dir is None or not target_key:
+        return None
+    try:
+        candidate = (root_dir / target_key).resolve()
+        root_res = root_dir.resolve()
+        if candidate == root_res or root_res in candidate.parents:
+            return candidate
+    except OSError:
+        return None
+    return None
+
+
+def _compute_proposed_write_sha256(
+    kwargs: dict[str, Any],
+    root_dir: Path | None,
+    target_key: str,
+) -> str:
+    fpath = _resolve_workspace_file(root_dir, target_key)
+    uses_crlf = False
+    existing_bytes: bytes | None = None
+    if fpath is not None and fpath.is_file():
+        existing_bytes = fpath.read_bytes()
+        uses_crlf = b"\r\n" in existing_bytes
+
+    if "content" in kwargs and isinstance(kwargs["content"], str):
+        text = kwargs["content"]
+        if uses_crlf and "\r\n" not in text:
+            text = text.replace("\n", "\r\n")
+        return sha256_text(text)
+    if "content" in kwargs and isinstance(kwargs["content"], (bytes, bytearray)):
+        return sha256_bytes(bytes(kwargs["content"]))
+    if "old_string" in kwargs and "new_string" in kwargs and existing_bytes is not None:
+        existing = existing_bytes.decode("utf-8", errors="replace")
+        old_s = str(kwargs["old_string"])
+        new_s = str(kwargs["new_string"])
+        if uses_crlf and "\r\n" not in old_s:
+            old_s = old_s.replace("\n", "\r\n")
+        if uses_crlf and "\r\n" not in new_s:
+            new_s = new_s.replace("\n", "\r\n")
+        if old_s in existing:
+            if kwargs.get("replace_all"):
+                return sha256_text(existing.replace(old_s, new_s))
+            return sha256_text(existing.replace(old_s, new_s, 1))
+    return sha256_bytes(canonical_bytes(kwargs))
+
+
+def _detect_verification_pass(raw_value: Any) -> bool | None:
+    if isinstance(raw_value, dict):
+        for key in ("passed", "ok", "success"):
+            if isinstance(raw_value.get(key), bool):
+                return raw_value[key]
+        if isinstance(raw_value.get("exit_code"), int):
+            return raw_value["exit_code"] == 0
+        status = str(raw_value.get("status", "")).upper()
+        if status in {"PASS", "PASSED", "OK", "SUCCESS"}:
+            return True
+        if status in {"FAIL", "FAILED", "ERROR"}:
+            return False
+    if isinstance(raw_value, str):
+        up = raw_value.upper()
+        if re.search(
+            r"\b[A-Z_]+\s*=\s*(?:FAIL|FAILED|ERROR)\b"
+            r"|\bFAILED\s*\("
+            r"|\bFAIL\s*\("
+            r"|\b(?:RETURNCODE|EXIT|EXIT_CODE|CODE)\s*=\s*[1-9]\d*\b"
+            r"|\bRETURNCODE\s*!=\s*0\b"
+            r"|\b(?:ASSERTIONERROR|TRACEBACK)\b"
+            r"|(?<!\b0\s)(?<!\bNO\s)\bFAILED\b",
+            up,
+        ):
+            return False
+        if re.search(r"\b[A-Z_]+\s*=\s*(?:PASS|PASSED|OK)\b|\b(?:PASSED|PASS|OK)\b", up):
+            return True
+    return None
+
+
+def _snapshot_verified_hashes(
+    ledger: EvidenceLedger | None,
+    root_dir: Path | None,
+    target_key: str,
+) -> dict[str, str]:
+    if root_dir is None:
+        return {}
+    keys: set[str] = set()
+    if ledger is not None:
+        keys.update(ledger.mutated_targets(scope="main"))
+    if target_key:
+        keys.add(target_key)
+    snaps: dict[str, str] = {}
+    for k in keys:
+        fpath = _resolve_workspace_file(root_dir, k)
+        if fpath is not None and fpath.is_file():
+            digest = sha256_file(fpath)
+            if digest is not None:
+                snaps[k] = digest
+    return snaps
+
+
+def _safe_args_canonical(kwargs: dict[str, Any]) -> str:
+    try:
+        return json.dumps(kwargs, sort_keys=True, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return "{}"
+
+
 class EAGExecutor:
     """Concurrent micro-DAG executor with guards, hedging, and handle offloading."""
 
@@ -298,6 +423,11 @@ class EAGExecutor:
         max_inline_chars: int = 8000,
         inline_threshold_bytes: int = 0,
         wave_inline_budget_bytes: int = 12288,
+        evidence_ledger: EvidenceLedger | None = None,
+        write_guard: IdempotentWriteGuard | None = None,
+        agent_id: str = "root",
+        execution_scope: Literal["main", "speculative"] = "main",
+        root_dir: str | Path | None = None,
     ) -> None:
         self._handle_store = handle_store
         self._dp_op_names: set[str] = set()
@@ -314,6 +444,31 @@ class EAGExecutor:
         self._max_inline_chars = max_inline_chars
         self._inline_threshold_bytes = max(0, int(inline_threshold_bytes))
         self._wave_inline_budget_bytes = max(0, int(wave_inline_budget_bytes))
+        self._evidence_ledger = evidence_ledger
+        self._write_guard = write_guard
+        self._agent_id = agent_id
+        self._execution_scope: Literal["main", "speculative"] = execution_scope
+        self._root_dir = Path(root_dir) if root_dir is not None else None
+
+    @property
+    def evidence_ledger(self) -> EvidenceLedger | None:
+        return self._evidence_ledger
+
+    @property
+    def write_guard(self) -> IdempotentWriteGuard | None:
+        return self._write_guard
+
+    @property
+    def agent_id(self) -> str:
+        return self._agent_id
+
+    @property
+    def execution_scope(self) -> Literal["main", "speculative"]:
+        return self._execution_scope
+
+    @property
+    def root_dir(self) -> Path | None:
+        return self._root_dir
 
     @property
     def inline_threshold_bytes(self) -> int:
@@ -484,8 +639,18 @@ class EAGExecutor:
     async def _invoke_tool(self, op: str, kwargs: dict[str, Any]) -> Any:
         resolved_op = self._resolve_op_name(op)
         if resolved_op not in self._tools:
+            if self._execution_scope == "speculative":
+                raise PermissionError(
+                    f"Speculative execution forbids mutating/irreversible op: {op}"
+                )
             raise KeyError(f"Unknown EAG operator/tool: {op!r}")
         tool = self._tools[resolved_op]
+        if self._execution_scope == "speculative":
+            safety = classify_tool_safety(resolved_op, tool)
+            if safety in {"mutating", "irreversible"}:
+                raise PermissionError(
+                    f"Speculative execution forbids mutating/irreversible op: {resolved_op}"
+                )
         if _is_langchain_tool(tool):
             if hasattr(tool, "ainvoke") and callable(tool.ainvoke):
                 return await tool.ainvoke(kwargs)
@@ -552,14 +717,164 @@ class EAGExecutor:
         tripped_guard: dict[str, Any] | None = None
         aborted_all = False
 
-        running: dict[str, asyncio.Task[tuple[str, Any, float]]] = {}
+        running: dict[str, asyncio.Task[tuple[str, Any, float, dict[str, Any]]]] = {}
         pending: set[str] = set(nodes.keys())
+        node_evidence_meta: dict[str, dict[str, Any]] = {}
 
-        async def _run_node(nid: str, kwargs: dict[str, Any]) -> tuple[str, Any, float]:
+        async def _run_node(
+            nid: str, kwargs: dict[str, Any]
+        ) -> tuple[str, Any, float, dict[str, Any]]:
+            resolved_op = self._resolve_op_name(nodes[nid].op)
+            tool_obj = self._tools.get(resolved_op)
+            safety = classify_tool_safety(resolved_op, tool_obj)
+            target_key = _extract_target_key(kwargs)
+            args_canon = _safe_args_canonical(kwargs)
+            start_ns = time.perf_counter_ns()
             t0 = time.perf_counter()
-            raw = await self._invoke_tool(nodes[nid].op, kwargs)
+
+            # Check speculative safety + write idempotency before executing mutating ops
+            if self._execution_scope == "speculative" and safety in {"mutating", "irreversible"}:
+                end_ns = time.perf_counter_ns()
+                if self._evidence_ledger is not None:
+                    self._evidence_ledger.record(
+                        tool_name=resolved_op,
+                        safety_class=safety,
+                        target_key=target_key,
+                        args_canonical=args_canon,
+                        content_sha256="",
+                        handle_id=None,
+                        ok=False,
+                        passed_verification=None,
+                        start_ns=start_ns,
+                        end_ns=end_ns,
+                        agent_id=self._agent_id,
+                        scope=self._execution_scope,
+                    )
+                raise PermissionError(
+                    f"Speculative execution forbids mutating/irreversible op: {resolved_op}"
+                )
+
+            effective_target_key = target_key
+            proposed_sha = ""
+            if safety == "mutating" and self._write_guard is not None:
+                effective_target_key = target_key or f"__tool__:{resolved_op}"
+                proposed_sha = _compute_proposed_write_sha256(
+                    kwargs, self._root_dir, target_key
+                )
+                current_disk_sha = ""
+                if target_key and self._root_dir is not None:
+                    fpath_pre = _resolve_workspace_file(self._root_dir, target_key)
+                    if fpath_pre is not None and fpath_pre.is_file():
+                        current_disk_sha = sha256_file(fpath_pre) or ""
+                decision, reason = self._write_guard.check_before_write(
+                    effective_target_key,
+                    proposed_sha,
+                    current_disk_sha256=current_disk_sha,
+                    scope=self._execution_scope,
+                )
+                if decision == "skip_duplicate":
+                    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                    end_ns = time.perf_counter_ns()
+                    return (
+                        nid,
+                        reason,
+                        elapsed_ms,
+                        {
+                            "resolved_op": resolved_op,
+                            "safety": safety,
+                            "target_key": effective_target_key,
+                            "args_canonical": args_canon,
+                            "content_sha256": proposed_sha,
+                            "start_ns": start_ns,
+                            "end_ns": end_ns,
+                            "skipped_duplicate": True,
+                            "passed_verification": None,
+                            "verified_target_sha256s": {},
+                        },
+                    )
+                if decision == "reject_conflict":
+                    end_ns = time.perf_counter_ns()
+                    if self._evidence_ledger is not None:
+                        self._evidence_ledger.record(
+                            tool_name=resolved_op,
+                            safety_class=safety,
+                            target_key=effective_target_key,
+                            args_canonical=args_canon,
+                            content_sha256=proposed_sha,
+                            handle_id=None,
+                            ok=False,
+                            passed_verification=None,
+                            start_ns=start_ns,
+                            end_ns=end_ns,
+                            agent_id=self._agent_id,
+                            scope=self._execution_scope,
+                        )
+                    raise ValueError(reason)
+
+            try:
+                raw = await self._invoke_tool(nodes[nid].op, kwargs)
+            except BaseException as exc:
+                end_ns = time.perf_counter_ns()
+                if self._evidence_ledger is not None and not isinstance(
+                    exc, asyncio.CancelledError
+                ):
+                    self._evidence_ledger.record(
+                        tool_name=resolved_op,
+                        safety_class=safety,
+                        target_key=target_key,
+                        args_canonical=args_canon,
+                        content_sha256="",
+                        handle_id=None,
+                        ok=False,
+                        passed_verification=(False if safety == "sandbox_verify" else None),
+                        start_ns=start_ns,
+                        end_ns=end_ns,
+                        agent_id=self._agent_id,
+                        scope=self._execution_scope,
+                    )
+                raise
+
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            return nid, raw, elapsed_ms
+            end_ns = time.perf_counter_ns()
+
+            # Hash post-write file bytes when mutating a file under root_dir;
+            # keep deterministic args hash for unnamed-target tool mutators.
+            if safety == "mutating" and not target_key and proposed_sha:
+                content_sha = proposed_sha
+            else:
+                content_sha = sha256_bytes(canonical_bytes(raw))
+                if safety == "mutating" and self._root_dir is not None and target_key:
+                    fpath = _resolve_workspace_file(self._root_dir, target_key)
+                    if fpath is not None and fpath.is_file():
+                        file_sha = sha256_file(fpath)
+                        if file_sha is not None:
+                            content_sha = file_sha
+
+            passed_ver: bool | None = None
+            verified_snaps: dict[str, str] = {}
+            if safety == "sandbox_verify":
+                passed_ver = _detect_verification_pass(raw)
+                verified_snaps = _snapshot_verified_hashes(
+                    self._evidence_ledger, self._root_dir, target_key
+                )
+
+            return (
+                nid,
+                raw,
+                elapsed_ms,
+                {
+                    "resolved_op": resolved_op,
+                    "safety": safety,
+                    "target_key": effective_target_key,
+                    "args_canonical": args_canon,
+                    "content_sha256": content_sha,
+                    "start_ns": start_ns,
+                    "end_ns": end_ns,
+                    "skipped_duplicate": False,
+                    "passed_verification": passed_ver,
+                    "verified_target_sha256s": verified_snaps,
+                },
+            )
 
         def _mark_skipped(target_ids: set[str]) -> None:
             for tid in target_ids:
@@ -592,6 +907,14 @@ class EAGExecutor:
             # Deterministic order matching plan declaration
             order = {n.node_id: idx for idx, n in enumerate(plan.nodes)}
             ready.sort(key=lambda nid: order[nid])
+            has_inflight_mutating = any(
+                classify_tool_safety(
+                    self._resolve_op_name(nodes[rnid].op),
+                    self._tools.get(self._resolve_op_name(nodes[rnid].op)),
+                )
+                == "mutating"
+                for rnid in running
+            )
             for nid in ready:
                 if not self._enable_parallel and running:
                     # Wait for the single in-flight node unless hedging?
@@ -601,6 +924,13 @@ class EAGExecutor:
                     pending.discard(nid)
                     skipped_set.add(nid)
                     continue
+                resolved_op = self._resolve_op_name(nodes[nid].op)
+                is_mutating = (
+                    classify_tool_safety(resolved_op, self._tools.get(resolved_op))
+                    == "mutating"
+                )
+                if is_mutating and has_inflight_mutating:
+                    continue
                 kwargs = self._resolve_args(
                     nodes[nid].args,
                     node_ids,
@@ -609,6 +939,8 @@ class EAGExecutor:
                 )
                 pending.discard(nid)
                 running[nid] = asyncio.create_task(_run_node(nid, kwargs))
+                if is_mutating:
+                    has_inflight_mutating = True
 
         cancelled_tasks_to_drain: list[asyncio.Task[Any]] = []
         try:
@@ -626,7 +958,7 @@ class EAGExecutor:
 
                 # Map completed tasks back to node_ids in deterministic declaration order
                 order = {n.node_id: idx for idx, n in enumerate(plan.nodes)}
-                done_entries: list[tuple[str, asyncio.Task[tuple[str, Any, float]]]] = []
+                done_entries: list[tuple[str, asyncio.Task[tuple[str, Any, float, dict[str, Any]]]]] = []
                 for nid, task in list(running.items()):
                     if task in done_tasks:
                         done_entries.append((nid, running.pop(nid)))
@@ -681,8 +1013,44 @@ class EAGExecutor:
                         _mark_skipped(self._transitive_dependents(nid, dependents))
                         continue
 
-                    _done_nid, raw, elapsed_ms = task.result()
+                    _done_nid, raw, elapsed_ms, ev_meta = task.result()
                     digest = _store_result(nid, raw)
+                    node_evidence_meta[nid] = ev_meta
+
+                    if (
+                        self._evidence_ledger is not None
+                        and not ev_meta.get("skipped_duplicate")
+                    ):
+                        ok_flag = not (digest.kind == "error" or looks_like_error(raw))
+                        if ev_meta["safety"] == "mutating" and self._write_guard is not None:
+                            self._write_guard.record_after_write(
+                                tool_name=ev_meta["resolved_op"],
+                                target_key=ev_meta["target_key"],
+                                args_canonical=ev_meta["args_canonical"],
+                                content_sha256=ev_meta["content_sha256"],
+                                handle_id=digest.handle_id if self._enable_handles else None,
+                                ok=ok_flag,
+                                start_ns=ev_meta["start_ns"],
+                                end_ns=ev_meta["end_ns"],
+                                agent_id=self._agent_id,
+                                scope=self._execution_scope,
+                            )
+                        else:
+                            self._evidence_ledger.record(
+                                tool_name=ev_meta["resolved_op"],
+                                safety_class=ev_meta["safety"],
+                                target_key=ev_meta["target_key"],
+                                args_canonical=ev_meta["args_canonical"],
+                                content_sha256=ev_meta["content_sha256"],
+                                handle_id=digest.handle_id if self._enable_handles else None,
+                                ok=ok_flag,
+                                passed_verification=ev_meta["passed_verification"],
+                                verified_target_sha256s=ev_meta["verified_target_sha256s"],
+                                start_ns=ev_meta["start_ns"],
+                                end_ns=ev_meta["end_ns"],
+                                agent_id=self._agent_id,
+                                scope=self._execution_scope,
+                            )
 
                     # Evaluate guards
                     failed_guard: EpistemicGuard | None = None
@@ -743,9 +1111,12 @@ class EAGExecutor:
                 if aborted_all:
                     break
         finally:
-            pending_drain = [t for t in cancelled_tasks_to_drain if not t.done()]
-            if pending_drain:
-                await asyncio.gather(*pending_drain, return_exceptions=True)
+            for t in list(running.values()):
+                if not t.done():
+                    t.cancel()
+            all_drain = list({*running.values(), *cancelled_tasks_to_drain})
+            if all_drain:
+                await asyncio.gather(*all_drain, return_exceptions=True)
 
         wall_time_ms = (time.perf_counter() - t_start) * 1000.0
 

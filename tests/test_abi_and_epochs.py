@@ -20,8 +20,11 @@ from strata_react.epochs import (
     DEFAULT_KERNEL_CONSTITUTION,
     LEAF_SUBAGENT_TIER1_5_CONTRACT,
     MAX_CACHE_BREAKPOINTS,
+    NO_FOLD_DEFAULT_MODEL_PREFIXES,
     StratifiedContextManager,
     count_tokens,
+    extract_model_name,
+    resolve_epoch_folding_policy,
     strip_bound_reasoning_blocks,
 )
 from strata_react.types import EpochCheckpoint, HandleDigest
@@ -618,6 +621,111 @@ def test_gpt6_fold_accounting_defaults_and_terra_vs_luna_shift_gating() -> None:
         StratifiedContextManager(fold_write_weight=-1.0)
 
 
+def test_v05_model_name_policy_and_emergency_context_fold() -> None:
+    from types import SimpleNamespace
+
+    # Exact ABI check preserved
+    abi = KernelABI(tools=_make_domain_tools(50))
+    assert len(abi.serialized_tools_json().encode("utf-8")) == 2162
+    assert abi.serialized_tools_sha256().startswith("7c7acbeb8013")
+
+    assert NO_FOLD_DEFAULT_MODEL_PREFIXES == ("gpt-6-luna", "gpt-6.1-terra")
+
+    # extract_model_name across str, attrs, RunnableBinding-style nested .bound, and dicts
+    class FakeChatOpenAI:
+        def __init__(self, model_name: str) -> None:
+            self.model_name = model_name
+
+    class FakeBinding:
+        def __init__(self, bound: object) -> None:
+            self.bound = bound
+
+    assert extract_model_name("  gpt-6-luna  ") == "gpt-6-luna"
+    assert extract_model_name(SimpleNamespace(model="claude-sonnet-5-6")) == "claude-sonnet-5-6"
+    assert extract_model_name(FakeBinding(FakeChatOpenAI("gpt-6.1-terra"))) == "gpt-6.1-terra"
+    assert extract_model_name(FakeBinding(FakeBinding(SimpleNamespace(model="openai/gpt-6-luna")))) == "openai/gpt-6-luna"
+    assert extract_model_name({"model_name": "gpt-6-luna-2026-10"}) == "gpt-6-luna-2026-10"
+    assert extract_model_name({"name": "custom-model"}) == "custom-model"
+    assert extract_model_name(None) == ""
+
+    # Cyclic object must terminate safely
+    cyclic = SimpleNamespace(bound=None)
+    cyclic.bound = cyclic
+    assert extract_model_name(cyclic) == ""
+
+    # resolve_epoch_folding_policy auto / None / explicit bool / invalid
+    for no_fold_model in (
+        "gpt-6-luna",
+        "gpt-6.1-terra",
+        "openai/gpt-6-luna",
+        "openai:gpt-6.1-terra-fast",
+        FakeBinding(FakeChatOpenAI("GPT-6-LUNA")),
+    ):
+        assert resolve_epoch_folding_policy(no_fold_model) is False
+        assert resolve_epoch_folding_policy(no_fold_model, "auto") is False
+        assert resolve_epoch_folding_policy(no_fold_model, None) is False
+        assert resolve_epoch_folding_policy(no_fold_model, True) is True
+
+    for fold_model in (
+        "claude-sonnet-5-6",
+        "claude-haiku-5-5",
+        "qwen/qwen3.6-flash",
+        "openai/gpt-4.1-mini",
+        SimpleNamespace(model_name="fake-model"),
+        "",
+    ):
+        assert resolve_epoch_folding_policy(fold_model) is True
+        assert resolve_epoch_folding_policy(fold_model, "auto") is True
+        assert resolve_epoch_folding_policy(fold_model, None) is True
+        assert resolve_epoch_folding_policy(fold_model, False) is False
+
+    for bad_mode in ("always", "never", "", 1):
+        with pytest.raises(ValueError, match="Invalid enable_epoch_folding"):
+            resolve_epoch_folding_policy("gpt-6-luna", bad_mode)  # type: ignore[arg-type]
+
+    # needs_emergency_context_fold
+    ctx_none = StratifiedContextManager(tool_signature_directory="op(x:str)->h: Run op")
+    assert ctx_none.max_context_tokens is None
+    assert ctx_none.needs_emergency_context_fold(inflight_extra_tokens=999_999) is False
+
+    ctx_zero = StratifiedContextManager(
+        tool_signature_directory="op(x:str)->h: Run op",
+        max_context_tokens=0,
+    )
+    assert ctx_zero.needs_emergency_context_fold(inflight_extra_tokens=999_999) is False
+
+    with pytest.raises(ValueError, match="max_context_tokens"):
+        StratifiedContextManager(max_context_tokens=-1)
+
+    base_toks = StratifiedContextManager(tool_signature_directory="op(x:str)->h: Run op").total_tokens()
+    ctx = StratifiedContextManager(
+        tool_signature_directory="op(x:str)->h: Run op",
+        max_context_tokens=base_toks + 120,
+    )
+    # Fewer than 2 Tier-2 messages never triggers emergency fold
+    ctx.append_tier2(HumanMessage(content="word " * 200))
+    assert len(ctx.tier2_messages) == 1
+    assert ctx.needs_emergency_context_fold() is False
+
+    # With >= 2 Tier-2 messages and total_tokens + inflight >= max_context_tokens -> True
+    ctx_b = StratifiedContextManager(
+        tool_signature_directory="op(x:str)->h: Run op",
+        max_context_tokens=base_toks + 120,
+    )
+    ctx_b.append_tier2(HumanMessage(content="short task"))
+    ctx_b.append_tier2(AIMessage(content="small reply"))
+    assert ctx_b.total_tokens() < ctx_b.max_context_tokens
+    assert ctx_b.needs_emergency_context_fold() is False
+    assert ctx_b.needs_emergency_context_fold(inflight_extra_tokens=200) is True
+    ctx_b.append_tier2(ToolMessage(content="bulk " * 150, tool_call_id="c1"))
+    assert ctx_b.needs_emergency_context_fold() is True
+
+    # Propagated by fork_for_subagent
+    child = ctx_b.fork_for_subagent("Role: explorer", "Scan logs", share_tier1=True)
+    assert child.max_context_tokens == base_toks + 120
+
+
+
 
 def test_v04_fork_for_subagent_leaf_contract_preserves_parent_prefix() -> None:
     parent = StratifiedContextManager(
@@ -1011,3 +1119,6 @@ def test_pin_initial_human_message_preserved_across_3_folds_with_invariant_prefi
     assert iso.pinned_task_message is None
     assert "auditor" in iso_msgs[0]
     assert "Independent check" in iso_msgs[1]
+
+
+

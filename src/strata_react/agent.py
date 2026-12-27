@@ -16,14 +16,25 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 import inspect
 import json
-from pathlib import PurePosixPath
-from typing import Annotated, Any, TypedDict
+from pathlib import Path, PurePosixPath
+import time
+from typing import Annotated, Any, Literal, TypedDict
 
 from deepagents.backends.protocol import BackendProtocol
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, AnyMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    AnyMessage,
+    BaseMessage,
+    HumanMessage,
+    ToolMessage,
+    message_to_dict,
+    messages_from_dict,
+    messages_to_dict,
+)
 from langchain_core.runnables import RunnableConfig, RunnableLambda
 from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.graph import END, StateGraph
@@ -31,14 +42,25 @@ from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, Field
 
-from strata_react.abi import KernelABI
+from strata_react.abi import KernelABI, TodoTracker, TurnProgressEntry
 from strata_react.eag import EAGExecutor
 from strata_react.epochs import (
     DEFAULT_KERNEL_CONSTITUTION,
     StratifiedContextManager,
     _serialize_message,
     count_tokens,
+    resolve_epoch_folding_policy,
     strip_bound_reasoning_blocks,
+)
+from strata_react.futures import (
+    EvidenceLedger,
+    IdempotentWriteGuard,
+    OutputContract,
+    infer_prompt_output_contract,
+    is_narrative_prompt,
+    normalize_target_key,
+    sha256_file,
+    sha256_text,
 )
 from strata_react.handles import HandleStore, normalize_handle_id
 from strata_react.swarm_runtime import (
@@ -48,10 +70,13 @@ from strata_react.swarm_runtime import (
     parse_subagent_tasks,
     render_eag_observation,
 )
-from strata_react.types import EpochCheckpoint, HandleDigest
+from strata_react.types import EpochCheckpoint, HandleDigest, SubagentContractEnvelope
 
 _MAX_INLINE_CHARS = 100_000
 _CATALOG_HANDLE_ID = "h_tool_catalog"
+_ACTIVE_BACKEND_CTX: ContextVar[dict[str, Any] | None] = ContextVar(
+    "_strata_backend_ctx", default=None
+)
 
 
 class StrataAgentState(TypedDict, total=False):
@@ -63,6 +88,104 @@ class StrataAgentState(TypedDict, total=False):
     progress: str
     trace_meta: dict[str, Any]
     turn_count: int
+    _strata_session: dict[str, Any]
+
+
+class _SessionHandleStore(HandleStore):
+    """Per-invocation write-through handle view sharing a monotonic ID allocator."""
+
+    def __init__(
+        self,
+        base_store: HandleStore,
+        rehydrate: Sequence[HandleDigest] = (),
+    ) -> None:
+        super().__init__(
+            backend=base_store._backend,
+            persist_fn=base_store._persist_fn,
+            load_fn=base_store._load_fn,
+            namespace=base_store._namespace,
+            max_preview_chars=base_store._max_preview_chars,
+        )
+        self._base_store = base_store
+        if rehydrate:
+            self.rehydrate_digests(rehydrate)
+            if self._counter > base_store._counter:
+                base_store._counter = self._counter
+
+    def allocate_next_handle_number(self) -> int:
+        return self._base_store.allocate_next_handle_number()
+
+    def put(
+        self,
+        content: Any,
+        kind: str = "auto",
+        uri: str = "",
+        label: str = "",
+    ) -> HandleDigest:
+        digest = super().put(content, kind=kind, uri=uri, label=label)
+        # Retain raw bytes in-process under this session's globally unique handle ID
+        # so multi-turn backend=None sessions preserve raw handles across node transitions.
+        if digest.handle_id in self._raw and digest.handle_id not in self._base_store._raw:
+            self._base_store._raw[digest.handle_id] = self._raw[digest.handle_id]
+        return digest
+
+    def _load(self, handle_id: str) -> tuple[bool, Any]:
+        # Only consult in-process base_store._raw for handles already authorized in
+        # this session's own rehydrated digest set (prevents cross-session leakage).
+        if handle_id in self._digests and handle_id in self._base_store._raw:
+            return True, self._base_store._raw[handle_id]
+        return super()._load(handle_id)
+
+
+def _serialize_session(
+    ctx: StratifiedContextManager,
+    todo: TodoTracker,
+    edited_files: Sequence[str],
+    original_goal: str,
+    synced_message_count: int,
+    *,
+    evidence_ledger: EvidenceLedger | None = None,
+    last_wave_envelopes: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
+    pinned = ctx.pinned_task_message
+    return {
+        "synced_message_count": int(synced_message_count),
+        "pinned_task_message": message_to_dict(pinned) if pinned is not None else None,
+        "tier2_messages": messages_to_dict(list(ctx.tier2_messages)),
+        "ai_turns_in_epoch": int(ctx.ai_turns_in_epoch),
+        "original_goal": str(original_goal),
+        "edited_files": list(edited_files),
+        "todo_current_goal": todo.current_goal,
+        "todo_completed_subgoals": list(todo.completed_subgoals),
+        "todo_history": [
+            {
+                "step": int(entry.step),
+                "goal_note": entry.goal_note,
+                "completed_subgoal": entry.completed_subgoal,
+            }
+            for entry in todo.history
+        ],
+        "todo_step": int(todo.step_count),
+        "evidence_ledger": evidence_ledger.to_dict() if evidence_ledger is not None else None,
+        "last_wave_envelopes": [dict(env) for env in last_wave_envelopes],
+    }
+
+
+def _restore_todo_tracker(session: Mapping[str, Any]) -> TodoTracker:
+    todo = TodoTracker()
+    todo.current_goal = str(session.get("todo_current_goal") or "")
+    todo.completed_subgoals = [str(s) for s in (session.get("todo_completed_subgoals") or ())]
+    todo.history = [
+        TurnProgressEntry(
+            step=int(item.get("step", idx + 1)),
+            goal_note=str(item.get("goal_note") or ""),
+            completed_subgoal=str(item.get("completed_subgoal") or ""),
+        )
+        for idx, item in enumerate(session.get("todo_history") or ())
+        if isinstance(item, Mapping)
+    ]
+    todo._step = int(session.get("todo_step") or len(todo.history))
+    return todo
 
 
 class _LsInput(BaseModel):
@@ -298,6 +421,155 @@ async def _maybe_suggest_similar_async(
         return formatted
 
 
+def _resolve_backend_local_file(root_dir: Any, target_key: str) -> Path | None:
+    if root_dir is None or not target_key:
+        return None
+    base = Path(root_dir).resolve()
+    rel = normalize_target_key(target_key)
+    if not rel:
+        return None
+    candidate = (base / rel).resolve()
+    try:
+        candidate.relative_to(base)
+    except ValueError:
+        return None
+    return candidate
+
+
+def _result_is_error(res: Any) -> bool:
+    return isinstance(res, str) and res.startswith("ERROR:")
+
+
+def _ctx_args_canonical(kwargs: Mapping[str, Any]) -> str:
+    try:
+        return json.dumps(dict(kwargs), sort_keys=True, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return "{}"
+
+
+def _record_backend_read_event(
+    backend: BackendProtocol,
+    tool_name: str,
+    target_path: str,
+    args: Mapping[str, Any],
+    result: Any,
+    start_ns: int,
+    end_ns: int,
+) -> None:
+    ctx_info = _ACTIVE_BACKEND_CTX.get()
+    if not ctx_info or ctx_info.get("in_eag"):
+        return
+    ledger: EvidenceLedger | None = ctx_info.get("ledger")
+    if ledger is None:
+        return
+    root_dir = ctx_info.get("root_dir") or getattr(backend, "root_dir", None)
+    target_key = normalize_target_key(target_path)
+    ok_flag = not _result_is_error(result)
+    content_sha = ""
+    if ok_flag:
+        if tool_name == "read":
+            fpath = _resolve_backend_local_file(root_dir, target_key)
+            file_sha = sha256_file(fpath) if fpath is not None else None
+            if file_sha is not None:
+                content_sha = file_sha
+            elif isinstance(result, str):
+                content_sha = sha256_text(result)
+        elif isinstance(result, str):
+            content_sha = sha256_text(result)
+        else:
+            content_sha = sha256_text(json.dumps(result, sort_keys=True, default=str))
+    ledger.record(
+        tool_name=tool_name,
+        safety_class="read_only",
+        target_key=target_key,
+        args_canonical=_ctx_args_canonical(args),
+        content_sha256=content_sha,
+        handle_id=None,
+        ok=ok_flag,
+        passed_verification=None,
+        start_ns=start_ns,
+        end_ns=end_ns,
+        agent_id=str(ctx_info.get("agent_id") or "root"),
+        scope="speculative" if ctx_info.get("scope") == "speculative" else "main",
+    )
+
+
+def _check_backend_write_guard(
+    target_path: str,
+    content: str,
+) -> tuple[str, str, str]:
+    ctx_info = _ACTIVE_BACKEND_CTX.get()
+    if not ctx_info or ctx_info.get("in_eag"):
+        return "proceed", "", ""
+    guard: IdempotentWriteGuard | None = ctx_info.get("write_guard")
+    if guard is None:
+        return "proceed", "", sha256_text(content)
+    scope: Literal["main", "speculative"] = (
+        "speculative" if ctx_info.get("scope") == "speculative" else "main"
+    )
+    target_key = normalize_target_key(target_path)
+    proposed_sha = sha256_text(content)
+    decision, reason = guard.check_before_write(target_key, proposed_sha, scope=scope)
+    return decision, reason, proposed_sha
+
+
+def _record_backend_write_event(
+    backend: BackendProtocol,
+    tool_name: str,
+    target_path: str,
+    args: Mapping[str, Any],
+    fallback_text: str,
+    result: Any,
+    start_ns: int,
+    end_ns: int,
+) -> None:
+    ctx_info = _ACTIVE_BACKEND_CTX.get()
+    if not ctx_info or ctx_info.get("in_eag"):
+        return
+    ledger: EvidenceLedger | None = ctx_info.get("ledger")
+    if ledger is None:
+        return
+    guard: IdempotentWriteGuard | None = ctx_info.get("write_guard")
+    root_dir = ctx_info.get("root_dir") or getattr(backend, "root_dir", None)
+    target_key = normalize_target_key(target_path)
+    ok_flag = not _result_is_error(result)
+    fpath = _resolve_backend_local_file(root_dir, target_key)
+    file_sha = sha256_file(fpath) if (ok_flag and fpath is not None) else None
+    content_sha = file_sha if file_sha is not None else (sha256_text(fallback_text) if ok_flag else "")
+    scope: Literal["main", "speculative"] = (
+        "speculative" if ctx_info.get("scope") == "speculative" else "main"
+    )
+    agent_id = str(ctx_info.get("agent_id") or "root")
+    if guard is not None:
+        guard.record_after_write(
+            tool_name=tool_name,
+            target_key=target_key,
+            args_canonical=_ctx_args_canonical(args),
+            content_sha256=content_sha,
+            handle_id=None,
+            ok=ok_flag,
+            start_ns=start_ns,
+            end_ns=end_ns,
+            agent_id=agent_id,
+            scope=scope,
+        )
+    else:
+        ledger.record(
+            tool_name=tool_name,
+            safety_class="mutating",
+            target_key=target_key,
+            args_canonical=_ctx_args_canonical(args),
+            content_sha256=content_sha,
+            handle_id=None,
+            ok=ok_flag,
+            passed_verification=None,
+            start_ns=start_ns,
+            end_ns=end_ns,
+            agent_id=agent_id,
+            scope=scope,
+        )
+
+
 def make_backend_tools(backend: BackendProtocol) -> list[StructuredTool]:
     """Wrap ``deepagents`` ``BackendProtocol`` methods as ``StructuredTool``s."""
     virtual_mode = bool(getattr(backend, "virtual_mode", False))
@@ -310,23 +582,45 @@ def make_backend_tools(backend: BackendProtocol) -> list[StructuredTool]:
 
     def _ls(path: str = "/") -> Any:
         norm = _norm(path)
-        return _guard_backend_call(lambda: _format_ls_result(backend.ls(norm)))
+        t0 = time.perf_counter_ns()
+        res = _guard_backend_call(lambda: _format_ls_result(backend.ls(norm)))
+        _record_backend_read_event(
+            backend, "ls", norm, {"path": norm}, res, t0, time.perf_counter_ns()
+        )
+        return res
 
     async def _als(path: str = "/") -> Any:
         norm = _norm(path)
-        return await _aguard_backend_call(
+        t0 = time.perf_counter_ns()
+        res = await _aguard_backend_call(
             lambda: _call_backend_async(backend, "als", "ls", _format_ls_result, norm)
         )
+        _record_backend_read_event(
+            backend, "ls", norm, {"path": norm}, res, t0, time.perf_counter_ns()
+        )
+        return res
 
     def _read(file_path: str, offset: int = 0, limit: int = 2000) -> Any:
         norm = _norm(file_path)
+        t0 = time.perf_counter_ns()
         res = _guard_backend_call(
             lambda: _format_read_result(backend.read(norm, offset=offset, limit=limit))
         )
-        return _maybe_suggest_similar_sync(backend, norm, res)
+        res = _maybe_suggest_similar_sync(backend, norm, res)
+        _record_backend_read_event(
+            backend,
+            "read",
+            norm,
+            {"file_path": norm, "offset": offset, "limit": limit},
+            res,
+            t0,
+            time.perf_counter_ns(),
+        )
+        return res
 
     async def _aread(file_path: str, offset: int = 0, limit: int = 2000) -> Any:
         norm = _norm(file_path)
+        t0 = time.perf_counter_ns()
         res = await _aguard_backend_call(
             lambda: _call_backend_async(
                 backend,
@@ -338,21 +632,65 @@ def make_backend_tools(backend: BackendProtocol) -> list[StructuredTool]:
                 limit=limit,
             )
         )
-        return await _maybe_suggest_similar_async(backend, norm, res)
+        res = await _maybe_suggest_similar_async(backend, norm, res)
+        _record_backend_read_event(
+            backend,
+            "read",
+            norm,
+            {"file_path": norm, "offset": offset, "limit": limit},
+            res,
+            t0,
+            time.perf_counter_ns(),
+        )
+        return res
 
     def _write(file_path: str, content: str) -> Any:
         norm = _norm(file_path)
-        return _guard_backend_call(
+        decision, reason, _sha = _check_backend_write_guard(norm, content)
+        if decision == "skip_duplicate":
+            return {"ok": True, "path": norm, "skipped_duplicate": True, "reason": reason}
+        if decision == "reject_conflict":
+            return f"ERROR: {reason}"
+        t0 = time.perf_counter_ns()
+        res = _guard_backend_call(
             lambda: _format_write_result(backend.write(norm, content))
         )
+        _record_backend_write_event(
+            backend,
+            "write",
+            norm,
+            {"file_path": norm},
+            content,
+            res,
+            t0,
+            time.perf_counter_ns(),
+        )
+        return res
 
     async def _awrite(file_path: str, content: str) -> Any:
         norm = _norm(file_path)
-        return await _aguard_backend_call(
+        decision, reason, _sha = _check_backend_write_guard(norm, content)
+        if decision == "skip_duplicate":
+            return {"ok": True, "path": norm, "skipped_duplicate": True, "reason": reason}
+        if decision == "reject_conflict":
+            return f"ERROR: {reason}"
+        t0 = time.perf_counter_ns()
+        res = await _aguard_backend_call(
             lambda: _call_backend_async(
                 backend, "awrite", "write", _format_write_result, norm, content
             )
         )
+        _record_backend_write_event(
+            backend,
+            "write",
+            norm,
+            {"file_path": norm},
+            content,
+            res,
+            t0,
+            time.perf_counter_ns(),
+        )
+        return res
 
     def _edit(
         file_path: str,
@@ -361,12 +699,24 @@ def make_backend_tools(backend: BackendProtocol) -> list[StructuredTool]:
         replace_all: bool = False,
     ) -> Any:
         norm = _norm(file_path)
+        t0 = time.perf_counter_ns()
         res = _guard_backend_call(
             lambda: _format_edit_result(
                 backend.edit(norm, old_string, new_string, replace_all=replace_all)
             )
         )
-        return _maybe_suggest_similar_sync(backend, norm, res)
+        res = _maybe_suggest_similar_sync(backend, norm, res)
+        _record_backend_write_event(
+            backend,
+            "edit",
+            norm,
+            {"file_path": norm, "replace_all": replace_all},
+            new_string,
+            res,
+            t0,
+            time.perf_counter_ns(),
+        )
+        return res
 
     async def _aedit(
         file_path: str,
@@ -375,6 +725,7 @@ def make_backend_tools(backend: BackendProtocol) -> list[StructuredTool]:
         replace_all: bool = False,
     ) -> Any:
         norm = _norm(file_path)
+        t0 = time.perf_counter_ns()
         res = await _aguard_backend_call(
             lambda: _call_backend_async(
                 backend,
@@ -387,7 +738,18 @@ def make_backend_tools(backend: BackendProtocol) -> list[StructuredTool]:
                 replace_all=replace_all,
             )
         )
-        return await _maybe_suggest_similar_async(backend, norm, res)
+        res = await _maybe_suggest_similar_async(backend, norm, res)
+        _record_backend_write_event(
+            backend,
+            "edit",
+            norm,
+            {"file_path": norm, "replace_all": replace_all},
+            new_string,
+            res,
+            t0,
+            time.perf_counter_ns(),
+        )
+        return res
 
     def _grep(
         pattern: str,
@@ -397,7 +759,8 @@ def make_backend_tools(backend: BackendProtocol) -> list[StructuredTool]:
         ignore_case: bool = False,
     ) -> Any:
         norm_path = _norm_opt(path)
-        return _guard_backend_call(
+        t0 = time.perf_counter_ns()
+        res = _guard_backend_call(
             lambda: _format_grep_result(
                 backend.grep(
                     pattern,
@@ -408,6 +771,16 @@ def make_backend_tools(backend: BackendProtocol) -> list[StructuredTool]:
                 )
             )
         )
+        _record_backend_read_event(
+            backend,
+            "grep",
+            norm_path or "/",
+            {"pattern": pattern, "path": norm_path, "glob": glob},
+            res,
+            t0,
+            time.perf_counter_ns(),
+        )
+        return res
 
     async def _agrep(
         pattern: str,
@@ -417,7 +790,8 @@ def make_backend_tools(backend: BackendProtocol) -> list[StructuredTool]:
         ignore_case: bool = False,
     ) -> Any:
         norm_path = _norm_opt(path)
-        return await _aguard_backend_call(
+        t0 = time.perf_counter_ns()
+        res = await _aguard_backend_call(
             lambda: _call_backend_async(
                 backend,
                 "agrep",
@@ -430,20 +804,52 @@ def make_backend_tools(backend: BackendProtocol) -> list[StructuredTool]:
                 ignore_case=ignore_case,
             )
         )
+        _record_backend_read_event(
+            backend,
+            "grep",
+            norm_path or "/",
+            {"pattern": pattern, "path": norm_path, "glob": glob},
+            res,
+            t0,
+            time.perf_counter_ns(),
+        )
+        return res
 
     def _glob(pattern: str, path: str | None = None) -> Any:
         norm_path = _norm_opt(path)
-        return _guard_backend_call(
+        t0 = time.perf_counter_ns()
+        res = _guard_backend_call(
             lambda: _format_glob_result(backend.glob(pattern, path=norm_path))
         )
+        _record_backend_read_event(
+            backend,
+            "glob",
+            norm_path or "/",
+            {"pattern": pattern, "path": norm_path},
+            res,
+            t0,
+            time.perf_counter_ns(),
+        )
+        return res
 
     async def _aglob(pattern: str, path: str | None = None) -> Any:
         norm_path = _norm_opt(path)
-        return await _aguard_backend_call(
+        t0 = time.perf_counter_ns()
+        res = await _aguard_backend_call(
             lambda: _call_backend_async(
                 backend, "aglob", "glob", _format_glob_result, pattern, path=norm_path
             )
         )
+        _record_backend_read_event(
+            backend,
+            "glob",
+            norm_path or "/",
+            {"pattern": pattern, "path": norm_path},
+            res,
+            t0,
+            time.perf_counter_ns(),
+        )
+        return res
 
     return [
         StructuredTool(
@@ -673,7 +1079,7 @@ def create_strata_agent(
     enable_handles: bool = True,
     enable_eag: bool = True,
     enable_constant_abi: bool = True,
-    enable_epoch_folding: bool = True,
+    enable_epoch_folding: bool | str = "auto",
     enable_prefix_subagents: bool = True,
     enable_fast_path: bool = True,
     *,
@@ -693,6 +1099,14 @@ def create_strata_agent(
     fold_account_for_tail_shift: bool = False,
     subagent_max_output_tokens: int | None = 640,
     allow_nested_delegation: bool = False,
+    max_context_tokens: int | None = 110_000,
+    subagent_scheduler_mode: Literal["event_driven", "barrier_wave"] = "event_driven",
+    on_dependency_failure: Literal["abort", "continue"] = "abort",
+    speculation_mode: Literal["off", "always_on", "adaptive"] = "off",
+    speculative_sandbox_tool_factory: Callable[..., dict[str, Any]] | None = None,
+    enable_deterministic_synthesis: bool = True,
+    output_contract: OutputContract | None = None,
+    workspace_root: str | Path | None = None,
 ) -> CompiledStateGraph:
     """Create a STRATA-ReAct LangGraph agent compatible with ``deepagents``.
 
@@ -701,25 +1115,51 @@ def create_strata_agent(
     - ``enable_handles``: Symbolic handle offloading vs. inline raw tool output.
     - ``enable_eag``: Concurrent guarded DAG execution vs. serialized unguarded calls.
     - ``enable_constant_abi``: Constant 3-tool ABI vs. eager bound domain schemas.
-    - ``enable_epoch_folding``: Append-only Tier-1 epoch folding vs. monotonic Tier 2.
+    - ``enable_epoch_folding``: ``"auto"`` (OFF for GPT-6 prefix-cached models,
+      ON otherwise), ``True``, or ``False`` (with emergency ``max_context_tokens``
+      ceiling safety).
     - ``enable_prefix_subagents``: Shared Tier-0/1 subagent forks vs. cold-cache prose.
     - ``enable_fast_path``: Direct Turn-1 answer return with zero framing/fold overhead.
     """
+    effective_epoch_folding: bool = resolve_epoch_folding_policy(model, enable_epoch_folding)
+    effective_ws_root: Path | None = (
+        Path(workspace_root)
+        if workspace_root is not None
+        else (
+            Path(backend.root_dir)
+            if getattr(backend, "root_dir", None) is not None
+            else None
+        )
+    )
     store = handle_store if handle_store is not None else make_handle_store_for_backend(backend)
     dispatch_tools, direct_tool_list = _coerce_domain_tools(tools, backend)
 
     kernel_abi = KernelABI(tools=dispatch_tools)
-    eag_executor = EAGExecutor(
-        tools=dispatch_tools,
-        handle_store=store,
-        register_dp_ops=True,
-        enable_guards=enable_eag,
-        enable_parallel=enable_eag,
-        enable_handles=enable_handles,
-        max_inline_chars=_MAX_INLINE_CHARS,
-        inline_threshold_bytes=inline_threshold_bytes,
-        wave_inline_budget_bytes=wave_inline_budget_bytes,
-    )
+
+    def _make_eag_executor(
+        target_store: HandleStore,
+        *,
+        evidence_ledger: EvidenceLedger | None = None,
+        write_guard: IdempotentWriteGuard | None = None,
+    ) -> EAGExecutor:
+        return EAGExecutor(
+            tools=dispatch_tools,
+            handle_store=target_store,
+            register_dp_ops=True,
+            enable_guards=enable_eag,
+            enable_parallel=enable_eag,
+            enable_handles=enable_handles,
+            max_inline_chars=_MAX_INLINE_CHARS,
+            inline_threshold_bytes=inline_threshold_bytes,
+            wave_inline_budget_bytes=wave_inline_budget_bytes,
+            evidence_ledger=evidence_ledger,
+            write_guard=write_guard,
+            agent_id="root",
+            execution_scope="main",
+            root_dir=effective_ws_root,
+        )
+
+    eag_executor = _make_eag_executor(store)
 
     # Store full tool catalog outside user handle numbering so tool outputs start at $h1.
     catalog_store = HandleStore()
@@ -755,6 +1195,7 @@ def create_strata_agent(
             fold_cache_hit_weight=fold_cache_hit_weight,
             fold_write_weight=fold_write_weight,
             fold_account_for_tail_shift=fold_account_for_tail_shift,
+            max_context_tokens=max_context_tokens,
         )
 
     runtime_box: dict[str, Any] = {
@@ -785,6 +1226,11 @@ def create_strata_agent(
         wave_inline_budget_bytes=wave_inline_budget_bytes,
         subagent_max_output_tokens=subagent_max_output_tokens,
         allow_nested_delegation=allow_nested_delegation,
+        scheduler_mode=subagent_scheduler_mode,
+        on_dependency_failure=on_dependency_failure,
+        speculation_mode=speculation_mode,
+        workspace_root=effective_ws_root,
+        speculative_sandbox_tool_factory=speculative_sandbox_tool_factory,
     )
     runtime_box["subagent_pool"] = subagent_pool
 
@@ -793,6 +1239,8 @@ def create_strata_agent(
         goal_note: str = "",
         fold_epoch_on_success: bool = False,
         completed_subgoal: str = "",
+        *,
+        executor: EAGExecutor | None = None,
     ) -> dict[str, Any]:
         plan = parse_eag_plan(
             {
@@ -802,7 +1250,8 @@ def create_strata_agent(
                 "completed_subgoal": completed_subgoal,
             }
         )
-        report = await eag_executor.execute(plan)
+        active_exec = executor if executor is not None else eag_executor
+        report = await active_exec.execute(plan)
         return {
             "report": report,
             "text": render_eag_observation(report, enable_handles=enable_handles),
@@ -816,6 +1265,8 @@ def create_strata_agent(
         query: str = "",
         start: int = 0,
         limit: int = 30,
+        *,
+        target_store: HandleStore | None = None,
     ) -> str:
         hid = normalize_handle_id(handle_id)
         if hid == _CATALOG_HANDLE_ID:
@@ -825,18 +1276,26 @@ def create_strata_agent(
                 start=start,
                 limit=limit,
             )
-        return store.inspect(handle_id, query=query or None, start=start, limit=limit)
+        active_store = target_store if target_store is not None else store
+        return active_store.inspect(handle_id, query=query or None, start=start, limit=limit)
 
     async def _handle_delegate_call(
         tasks: list[dict[str, Any]],
         synthesis_mode: str = "handles",
         parent_config: RunnableConfig | None = None,
+        *,
+        parent_context: StratifiedContextManager | None = None,
+        target_store: HandleStore | None = None,
+        executor: EAGExecutor | None = None,
     ) -> dict[str, Any]:
         specs = parse_subagent_tasks(tasks)
         envelopes = await subagent_pool.run_wave(
             specs,
             synthesis_mode=synthesis_mode,
             parent_config=parent_config,
+            parent_context=parent_context,
+            handle_store=target_store,
+            eag_executor=executor,
         )
         return {
             "envelopes": envelopes,
@@ -856,52 +1315,91 @@ def create_strata_agent(
     else:
         bound_model = model
 
-    def _sync_graph_attrs() -> None:
-        graph.strata_context = runtime_box["context"]
-        graph.strata_trace_meta = runtime_box["meta"]
+    def _restore_ctx_from_session(
+        session: Mapping[str, Any],
+        checkpoints: Sequence[EpochCheckpoint],
+    ) -> StratifiedContextManager:
+        ctx = _new_context()
+        for cp in checkpoints:
+            ctx.append_checkpoint(cp)
+        raw_pinned = session.get("pinned_task_message")
+        if raw_pinned is not None:
+            restored_pinned = messages_from_dict([raw_pinned])[0]
+            if isinstance(restored_pinned, HumanMessage):
+                ctx._pinned_task_message = restored_pinned
+        raw_t2 = session.get("tier2_messages") or []
+        if raw_t2:
+            ctx._tier2_messages = list(messages_from_dict(list(raw_t2)))
+        ctx._ai_turns_in_epoch = int(session.get("ai_turns_in_epoch") or 0)
+        return ctx
+
+    def _fresh_meta(prev_cumulative: int = 0) -> dict[str, Any]:
+        return {
+            "folds_performed": 0,
+            "emergency_folds_performed": 0,
+            "fold_events": [],
+            "delegation_waves": 0,
+            "eag_calls": 0,
+            "inspect_calls": 0,
+            "direct_tool_calls": 0,
+            "consecutive_singleton_eags": 0,
+            "fast_path_used": False,
+            "deterministic_synthesis_used": False,
+            "final_llm_call_elided": False,
+            "unresolved_abort_all_guard": False,
+            "last_wave_envelopes": [],
+            "cumulative_turns_executed": int(prev_cumulative),
+            "ablation_flags": {
+                "enable_handles": enable_handles,
+                "enable_eag": enable_eag,
+                "enable_constant_abi": enable_constant_abi,
+                "enable_epoch_folding": effective_epoch_folding,
+                "enable_epoch_folding_setting": enable_epoch_folding,
+                "enable_prefix_subagents": enable_prefix_subagents,
+                "enable_fast_path": enable_fast_path,
+                "enable_deterministic_synthesis": enable_deterministic_synthesis,
+            },
+        }
+
+    def _sync_graph_attrs(
+        ctx: StratifiedContextManager,
+        session_store: HandleStore,
+        todo: TodoTracker,
+        meta: dict[str, Any],
+    ) -> None:
+        graph.strata_handle_store = session_store
+        graph.strata_context = ctx
+        graph.strata_todo_tracker = todo
+        graph.strata_trace_meta = meta
 
     async def _model_node(
         state: StrataAgentState,
         config: RunnableConfig | None = None,
     ) -> dict[str, Any]:
-        turn = int(state.get("turn_count") or 0) + 1
+        all_msgs = list(state.get("messages") or [])
+        session = state.get("_strata_session") or None
+        checkpoints = list(state.get("checkpoints") or ())
+        state_handles = list(state.get("handles") or ())
         meta: dict[str, Any] = dict(state.get("trace_meta") or {})
+        meta["fold_events"] = list(meta.get("fold_events") or ())
 
-        if turn == 1:
-            # Initialize a fresh run context cloned from immutable Tier 0.
+        if not session:
+            # Fresh invocation: build completely isolated per-run session state.
             ctx = _new_context()
-            kernel_abi.todo_tracker.reset()
-            runtime_box["context"] = ctx
-            runtime_box["edited_files"] = []
-            subagent_pool.update_parent_context(ctx)
-
-            meta = {
-                "folds_performed": 0,
-                "fold_events": [],
-                "delegation_waves": 0,
-                "eag_calls": 0,
-                "inspect_calls": 0,
-                "direct_tool_calls": 0,
-                "consecutive_singleton_eags": 0,
-                "fast_path_used": False,
-                "ablation_flags": {
-                    "enable_handles": enable_handles,
-                    "enable_eag": enable_eag,
-                    "enable_constant_abi": enable_constant_abi,
-                    "enable_epoch_folding": enable_epoch_folding,
-                    "enable_prefix_subagents": enable_prefix_subagents,
-                    "enable_fast_path": enable_fast_path,
-                },
-            }
-            init_messages = list(state.get("messages") or [])
-            runtime_box["original_goal"] = next(
+            session_store = _SessionHandleStore(store, rehydrate=state_handles)
+            session_ledger = EvidenceLedger()
+            last_wave_env_dicts: list[dict[str, Any]] = []
+            todo = TodoTracker()
+            edited_files: list[str] = []
+            original_goal = next(
                 (
                     _extract_plain_text(msg.content)
-                    for msg in init_messages
+                    for msg in all_msgs
                     if isinstance(msg, HumanMessage)
                 ),
                 "",
             )
+            meta = _fresh_meta(prev_cumulative=0)
             if not enable_fast_path:
                 ctx.append_tier2(
                     HumanMessage(
@@ -911,10 +1409,47 @@ def create_strata_agent(
                         )
                     )
                 )
-            for msg in init_messages:
+            for msg in all_msgs:
                 ctx.append_tier2(msg)
+            synced_count = len(all_msgs)
+            turn = 1
         else:
-            ctx = runtime_box["context"]
+            ctx = _restore_ctx_from_session(session, checkpoints)
+            session_store = _SessionHandleStore(store, rehydrate=state_handles)
+            raw_ledger = session.get("evidence_ledger")
+            session_ledger = (
+                EvidenceLedger.from_dict(raw_ledger)
+                if isinstance(raw_ledger, Mapping)
+                else EvidenceLedger()
+            )
+            last_wave_env_dicts = [
+                dict(e) for e in (session.get("last_wave_envelopes") or ()) if isinstance(e, Mapping)
+            ]
+            todo = _restore_todo_tracker(session)
+            edited_files = [str(x) for x in (session.get("edited_files") or ())]
+            original_goal = str(session.get("original_goal") or "")
+            synced_prev = int(session.get("synced_message_count") or 0)
+            if len(all_msgs) > synced_prev:
+                # Checkpointed follow-up user turn on an existing thread_id.
+                new_msgs = all_msgs[synced_prev:]
+                for msg in new_msgs:
+                    ctx.append_tier2(msg)
+                if not original_goal:
+                    original_goal = next(
+                        (
+                            _extract_plain_text(msg.content)
+                            for msg in new_msgs
+                            if isinstance(msg, HumanMessage)
+                        ),
+                        "",
+                    )
+                synced_count = len(all_msgs)
+                turn = 1
+                if not meta:
+                    meta = _fresh_meta(prev_cumulative=0)
+            else:
+                synced_count = len(all_msgs)
+                turn = int(state.get("turn_count") or 0) + 1
 
         breakpoints = ctx.export_physics_breakpoints(
             include_cache_control=include_cache_control
@@ -936,7 +1471,7 @@ def create_strata_agent(
                 "strata_enable_handles": enable_handles,
                 "strata_enable_eag": enable_eag,
                 "strata_enable_constant_abi": enable_constant_abi,
-                "strata_enable_epoch_folding": enable_epoch_folding,
+                "strata_enable_epoch_folding": effective_epoch_folding,
                 "strata_enable_prefix_subagents": enable_prefix_subagents,
                 "strata_enable_fast_path": enable_fast_path,
             },
@@ -952,31 +1487,76 @@ def create_strata_agent(
 
         ctx.append_tier2(response)
         meta["turns_executed"] = turn
+        meta["cumulative_turns_executed"] = int(meta.get("cumulative_turns_executed", 0)) + 1
         meta["tier0_sha256"] = ctx.tier0_sha256()
         meta["tier1_epochs"] = len(ctx.tier1_checkpoints)
-        runtime_box["meta"] = meta
-        _sync_graph_attrs()
+        _sync_graph_attrs(ctx, session_store, todo, meta)
 
         return {
             "messages": [response],
             "checkpoints": list(ctx.tier1_checkpoints),
-            "handles": store.list_digests(),
-            "progress": kernel_abi.todo_tracker.summary(),
+            "handles": session_store.list_digests(),
+            "progress": todo.summary(),
             "trace_meta": meta,
             "turn_count": turn,
+            "_strata_session": _serialize_session(
+                ctx,
+                todo,
+                edited_files,
+                original_goal,
+                synced_count + 1,
+                evidence_ledger=session_ledger,
+                last_wave_envelopes=last_wave_env_dicts,
+            ),
         }
 
     async def _tools_node(
         state: StrataAgentState,
         config: RunnableConfig | None = None,
     ) -> dict[str, Any]:
-        ctx: StratifiedContextManager = runtime_box["context"]
+        all_msgs = list(state.get("messages") or [])
+        session = state.get("_strata_session") or {}
+        checkpoints = list(state.get("checkpoints") or ())
+        state_handles = list(state.get("handles") or ())
         meta: dict[str, Any] = dict(state.get("trace_meta") or {})
-        messages = state.get("messages") or []
-        last_msg = messages[-1] if messages else None
+        meta["fold_events"] = list(meta.get("fold_events") or ())
+
+        ctx = _restore_ctx_from_session(session, checkpoints)
+        session_store = _SessionHandleStore(store, rehydrate=state_handles)
+        raw_ledger = session.get("evidence_ledger")
+        session_ledger = (
+            EvidenceLedger.from_dict(raw_ledger)
+            if isinstance(raw_ledger, Mapping)
+            else EvidenceLedger()
+        )
+        session_write_guard = IdempotentWriteGuard(session_ledger)
+        last_wave_env_dicts: list[dict[str, Any]] = [
+            dict(e) for e in (session.get("last_wave_envelopes") or ()) if isinstance(e, Mapping)
+        ]
+        last_wave_env_objs: list[Any] = [
+            SubagentContractEnvelope(
+                task_id=str(e.get("task_id") or "unknown"),
+                status=str(e.get("status") or "failed"),  # type: ignore[arg-type]
+                digest=str(e.get("digest") or ""),
+                output_handles=[],
+                confidence=float(e.get("confidence", 0.0)),
+                wall_time_ms=float(e.get("wall_time_ms", 0.0)),
+            )
+            for e in last_wave_env_dicts
+        ]
+        local_eag = _make_eag_executor(
+            session_store,
+            evidence_ledger=session_ledger,
+            write_guard=session_write_guard,
+        )
+        todo = _restore_todo_tracker(session)
+        edited_files = [str(x) for x in (session.get("edited_files") or ())]
+        original_goal = str(session.get("original_goal") or "")
+
+        last_msg = all_msgs[-1] if all_msgs else None
         tool_calls = list(getattr(last_msg, "tool_calls", None) or [])
 
-        tool_messages: list[ToolMessage] = []
+        tool_messages: list[BaseMessage] = []
         fold_requested = False
         fold_subgoal = ""
         fold_next = ""
@@ -990,13 +1570,7 @@ def create_strata_agent(
             and bool(tc["args"].get("fold_epoch_on_success", False))
             for tc in tool_calls
         )
-        if enable_epoch_folding and not will_force_fold and len(ctx.tier2_messages) >= 2:
-            prior_subgoal = (
-                kernel_abi.todo_tracker.completed_subgoals[-1]
-                if kernel_abi.todo_tracker.completed_subgoals
-                else ""
-            )
-            prior_next = kernel_abi.todo_tracker.current_goal
+        if not will_force_fold and len(ctx.tier2_messages) >= 1:
             inflight_ai: BaseMessage | None = None
             inflight_toks = 0
             if (
@@ -1006,50 +1580,64 @@ def create_strata_agent(
             ):
                 inflight_ai = ctx._tier2_messages.pop()
                 inflight_toks = count_tokens(_serialize_message(inflight_ai), encoding_name)
-            inspect_fn = getattr(ctx, "inspect_fold_accounting", None)
-            if callable(inspect_fn):
-                acct = dict(inspect_fn(inflight_extra_tokens=inflight_toks))
-            else:
-                t2_before = ctx.tier2_tokens()
-                acct = {
-                    "tier2_tokens_before": t2_before,
-                    "droppable_tokens": t2_before,
-                    "retained_tail_tokens": 0,
-                    "shifted_tokens": inflight_toks,
-                    "prior_tier1_tokens": ctx.tier1_tokens(),
-                }
-            extracted_auto_handles = ctx.extract_handle_ids_from_tier2()
-            auto_facts = _build_fold_verified_facts(
-                runtime_box.get("original_goal", ""),
-                store,
-                extracted_auto_handles,
-                runtime_box.get("edited_files"),
+            is_emergency = ctx.needs_emergency_context_fold(
+                inflight_extra_tokens=inflight_toks
             )
-            cp_auto = ctx.maybe_fold_epoch(
-                completed_subgoal=prior_subgoal,
-                verified_facts=auto_facts or None,
-                active_handles=extracted_auto_handles or None,
-                next_objective=prior_next,
-                force=False,
-                expected_remaining_turns=fold_expected_remaining_turns,
-                inflight_extra_tokens=inflight_toks,
-            )
-            if inflight_ai is not None:
-                if cp_auto is not None:
-                    # Strip signed thinking blocks across fold prefix mutations so
-                    # Anthropic API never rejects mismatched tool/prefix signatures.
-                    ctx.append_tier2(strip_bound_reasoning_blocks(inflight_ai))
+            should_attempt_auto = (
+                effective_epoch_folding and len(ctx.tier2_messages) >= 2
+            ) or (is_emergency and len(ctx.tier2_messages) >= 1)
+            if should_attempt_auto:
+                prior_subgoal = (
+                    todo.completed_subgoals[-1] if todo.completed_subgoals else ""
+                )
+                prior_next = todo.current_goal
+                inspect_fn = getattr(ctx, "inspect_fold_accounting", None)
+                if callable(inspect_fn):
+                    acct = dict(inspect_fn(inflight_extra_tokens=inflight_toks))
                 else:
-                    # Restore without calling append_tier2 to avoid double-counting AI turns.
-                    ctx._tier2_messages.append(inflight_ai)
-            if cp_auto is not None:
-                meta["folds_performed"] = int(meta.get("folds_performed", 0)) + 1
-                meta["last_fold_epoch_id"] = cp_auto.epoch_id
-                meta.setdefault("fold_events", []).append(
-                    {
+                    t2_before = ctx.tier2_tokens()
+                    acct = {
+                        "tier2_tokens_before": t2_before,
+                        "droppable_tokens": t2_before,
+                        "retained_tail_tokens": 0,
+                        "shifted_tokens": inflight_toks,
+                        "prior_tier1_tokens": ctx.tier1_tokens(),
+                    }
+                extracted_auto_handles = ctx.extract_handle_ids_from_tier2()
+                auto_facts = _build_fold_verified_facts(
+                    original_goal,
+                    session_store,
+                    extracted_auto_handles,
+                    edited_files,
+                )
+                cp_auto = ctx.maybe_fold_epoch(
+                    completed_subgoal=prior_subgoal,
+                    verified_facts=auto_facts or None,
+                    active_handles=extracted_auto_handles or None,
+                    next_objective=prior_next,
+                    force=is_emergency,
+                    expected_remaining_turns=fold_expected_remaining_turns,
+                    inflight_extra_tokens=inflight_toks,
+                )
+                if inflight_ai is not None:
+                    if cp_auto is not None:
+                        # Strip signed thinking blocks across fold prefix mutations so
+                        # Anthropic API never rejects mismatched tool/prefix signatures.
+                        ctx.append_tier2(strip_bound_reasoning_blocks(inflight_ai))
+                    else:
+                        # Restore without calling append_tier2 to avoid double-counting AI turns.
+                        ctx._tier2_messages.append(inflight_ai)
+                if cp_auto is not None:
+                    meta["folds_performed"] = int(meta.get("folds_performed", 0)) + 1
+                    if is_emergency:
+                        meta["emergency_folds_performed"] = (
+                            int(meta.get("emergency_folds_performed", 0)) + 1
+                        )
+                    meta["last_fold_epoch_id"] = cp_auto.epoch_id
+                    ev_entry: dict[str, Any] = {
                         "epoch_id": cp_auto.epoch_id,
                         "turn": int(state.get("turn_count") or 0),
-                        "forced": False,
+                        "forced": bool(is_emergency),
                         "tier2_tokens_before": int(acct["tier2_tokens_before"]),
                         "dropped_tokens": int(acct["droppable_tokens"]),
                         "retained_tail_tokens": int(acct["retained_tail_tokens"]),
@@ -1059,7 +1647,11 @@ def create_strata_agent(
                             cp_auto.render_immutable_block(), encoding_name
                         ),
                     }
-                )
+                    if is_emergency:
+                        ev_entry["emergency_ceiling"] = True
+                    meta["fold_events"].append(ev_entry)
+            elif inflight_ai is not None:
+                ctx._tier2_messages.append(inflight_ai)
 
         for tc_idx, tc in enumerate(tool_calls):
             tc_name = str(tc.get("name") or "")
@@ -1081,8 +1673,18 @@ def create_strata_agent(
             if enable_constant_abi and tc_name == "execute_eag":
                 meta["eag_calls"] = int(meta.get("eag_calls", 0)) + 1
                 node_dicts = list(args.get("nodes") or [])
+                b_tok = _ACTIVE_BACKEND_CTX.set(
+                    {
+                        "ledger": session_ledger,
+                        "write_guard": session_write_guard,
+                        "agent_id": "root",
+                        "scope": "main",
+                        "root_dir": effective_ws_root,
+                        "in_eag": True,
+                    }
+                )
                 try:
-                    kernel_abi.record_turn_metadata(
+                    todo.record(
                         goal_note=str(args.get("goal_note") or ""),
                         completed_subgoal=str(args.get("completed_subgoal") or ""),
                     )
@@ -1091,9 +1693,15 @@ def create_strata_agent(
                         goal_note=str(args.get("goal_note") or ""),
                         fold_epoch_on_success=bool(args.get("fold_epoch_on_success", False)),
                         completed_subgoal=str(args.get("completed_subgoal") or ""),
+                        executor=local_eag,
                     )
                     obs = res["text"]
                     report = res.get("report")
+                    tripped = getattr(report, "tripped_guard", None)
+                    if isinstance(tripped, Mapping) and tripped.get("on_fail") == "abort_all":
+                        meta["unresolved_abort_all_guard"] = True
+                    elif tripped is None:
+                        meta["unresolved_abort_all_guard"] = False
                     completed_ids = set(getattr(report, "completed_nodes", {}).keys())
                     for nd in node_dicts:
                         if isinstance(nd, Mapping):
@@ -1101,7 +1709,7 @@ def create_strata_agent(
                             if not completed_ids or nid in completed_ids:
                                 op_name = str(nd.get("op") or nd.get("tool") or nd.get("action") or "")
                                 nd_args = nd.get("args") if isinstance(nd.get("args"), Mapping) else {}
-                                _record_file_edit_clue(op_name, nd_args, runtime_box["edited_files"])
+                                _record_file_edit_clue(op_name, nd_args, edited_files)
                     if len(node_dicts) == 1:
                         meta["consecutive_singleton_eags"] = (
                             int(meta.get("consecutive_singleton_eags", 0)) + 1
@@ -1122,6 +1730,8 @@ def create_strata_agent(
                             fold_next = res["goal_note"]
                 except Exception as exc:
                     obs = f"ERROR: execute_eag failed: {type(exc).__name__}: {exc}"
+                finally:
+                    _ACTIVE_BACKEND_CTX.reset(b_tok)
             elif enable_constant_abi and tc_name == "inspect_handle":
                 meta["inspect_calls"] = int(meta.get("inspect_calls", 0)) + 1
                 try:
@@ -1130,32 +1740,80 @@ def create_strata_agent(
                         query=str(args.get("query") or ""),
                         start=int(args.get("start", 0)),
                         limit=int(args.get("limit", 30)),
+                        target_store=session_store,
                     )
                 except Exception as exc:
                     obs = f"ERROR: inspect_handle failed: {type(exc).__name__}: {exc}"
             elif enable_constant_abi and tc_name == "delegate_wave":
                 meta["delegation_waves"] = int(meta.get("delegation_waves", 0)) + 1
+                b_tok = _ACTIVE_BACKEND_CTX.set(
+                    {
+                        "ledger": session_ledger,
+                        "write_guard": session_write_guard,
+                        "agent_id": "root",
+                        "scope": "main",
+                        "root_dir": effective_ws_root,
+                        "in_eag": True,
+                    }
+                )
                 try:
                     res = await _handle_delegate_call(
                         tasks=list(args.get("tasks") or []),
                         synthesis_mode=str(args.get("synthesis_mode") or "handles"),
                         parent_config=config,
+                        parent_context=ctx,
+                        target_store=session_store,
+                        executor=local_eag,
                     )
                     obs = res["text"]
+                    envelopes = list(res.get("envelopes") or ())
+                    last_wave_env_objs = envelopes
+                    last_wave_env_dicts = [
+                        {
+                            "task_id": env.task_id,
+                            "status": env.status,
+                            "digest": env.digest,
+                            "confidence": float(env.confidence),
+                            "wall_time_ms": float(env.wall_time_ms),
+                            "output_handles": [hd.handle_id for hd in env.output_handles],
+                        }
+                        for env in envelopes
+                    ]
+                    meta["last_wave_envelopes"] = list(last_wave_env_dicts)
+                    meta["wave_telemetry"] = list(
+                        getattr(subagent_pool, "last_wave_telemetry", ()) or ()
+                    )
+                    meta["speculation_stats"] = dict(
+                        getattr(subagent_pool, "last_speculation_stats", {}) or {}
+                    )
                 except Exception as exc:
                     obs = f"ERROR: delegate_wave failed: {type(exc).__name__}: {exc}"
+                finally:
+                    _ACTIVE_BACKEND_CTX.reset(b_tok)
             elif tc_name in dispatch_tools:
                 meta["direct_tool_calls"] = int(meta.get("direct_tool_calls", 0)) + 1
+                b_tok = _ACTIVE_BACKEND_CTX.set(
+                    {
+                        "ledger": session_ledger,
+                        "write_guard": session_write_guard,
+                        "agent_id": "root",
+                        "scope": "main",
+                        "root_dir": effective_ws_root,
+                        "in_eag": False,
+                    }
+                )
                 try:
-                    raw_out = await eag_executor._invoke_tool(tc_name, args)
-                    _record_file_edit_clue(tc_name, args, runtime_box["edited_files"])
+                    raw_out = await local_eag._invoke_tool(tc_name, args)
+                    _record_file_edit_clue(tc_name, args, edited_files)
                     if enable_handles:
-                        digest = store.put(raw_out, label=tc_name)
+                        digest = session_store.put(raw_out, label=tc_name)
                         obs = digest.to_compact_prompt()
                     else:
                         obs = _render_raw_output(raw_out)
                 except Exception as exc:
                     obs = f"ERROR: tool {tc_name!r} failed: {type(exc).__name__}: {exc}"
+                finally:
+                    _ACTIVE_BACKEND_CTX.reset(b_tok)
             else:
                 obs = f"ERROR: unknown tool {tc_name!r}"
 
@@ -1163,21 +1821,19 @@ def create_strata_agent(
             tool_messages.append(tm)
             ctx.append_tier2(tm)
 
-        if enable_epoch_folding and fold_requested:
+        if effective_epoch_folding and fold_requested:
             subgoal = fold_subgoal or (
-                kernel_abi.todo_tracker.completed_subgoals[-1]
-                if kernel_abi.todo_tracker.completed_subgoals
-                else ""
+                todo.completed_subgoals[-1] if todo.completed_subgoals else ""
             )
-            nxt = fold_next or kernel_abi.todo_tracker.current_goal
+            nxt = fold_next or todo.current_goal
             tier2_before_force = ctx.tier2_tokens()
             prior_tier1_force = ctx.tier1_tokens()
             extracted_handles = ctx.extract_handle_ids_from_tier2()
             fold_facts = _build_fold_verified_facts(
-                runtime_box.get("original_goal", ""),
-                store,
+                original_goal,
+                session_store,
                 extracted_handles,
-                runtime_box.get("edited_files"),
+                edited_files,
             )
             cp = ctx.maybe_fold_epoch(
                 completed_subgoal=subgoal,
@@ -1191,7 +1847,7 @@ def create_strata_agent(
             if cp is not None:
                 meta["folds_performed"] = int(meta.get("folds_performed", 0)) + 1
                 meta["last_fold_epoch_id"] = cp.epoch_id
-                meta.setdefault("fold_events", []).append(
+                meta["fold_events"].append(
                     {
                         "epoch_id": cp.epoch_id,
                         "turn": int(state.get("turn_count") or 0),
@@ -1207,16 +1863,56 @@ def create_strata_agent(
                     }
                 )
 
+        # Feature #6: Deterministic Final Root LLM Call Elision when OutputContract binds cleanly.
+        if enable_deterministic_synthesis and not fold_requested:
+            if output_contract is not None:
+                commit_res = output_contract.try_bind_and_render(
+                    session_store,
+                    session_ledger,
+                    last_wave_env_objs,
+                    user_prompt=original_goal,
+                )
+                if commit_res.committed:
+                    synth_msg = AIMessage(
+                        content=commit_res.rendered_text,
+                        additional_kwargs={
+                            "strata_deterministic_synthesis": True,
+                            "provenance": commit_res.provenance,
+                        },
+                    )
+                    tool_messages.append(synth_msg)
+                    ctx.append_tier2(synth_msg)
+                    meta["deterministic_synthesis_used"] = True
+                    meta["final_llm_call_elided"] = True
+                    meta["deterministic_synthesis_provenance"] = commit_res.provenance
+                else:
+                    meta["deterministic_synthesis_fallback_reason"] = commit_res.fallback_reason
+            elif is_narrative_prompt(original_goal):
+                meta["deterministic_synthesis_fallback_reason"] = (
+                    "narrative_prompt_requires_root_llm"
+                )
+            else:
+                _ = infer_prompt_output_contract(original_goal)
+                meta["deterministic_synthesis_fallback_reason"] = "no_explicit_output_contract"
+
         meta["tier1_epochs"] = len(ctx.tier1_checkpoints)
-        runtime_box["meta"] = meta
-        _sync_graph_attrs()
+        _sync_graph_attrs(ctx, session_store, todo, meta)
 
         return {
             "messages": tool_messages,
             "checkpoints": list(ctx.tier1_checkpoints),
-            "handles": store.list_digests(),
-            "progress": kernel_abi.todo_tracker.summary(),
+            "handles": session_store.list_digests(),
+            "progress": todo.summary(),
             "trace_meta": meta,
+            "_strata_session": _serialize_session(
+                ctx,
+                todo,
+                edited_files,
+                original_goal,
+                len(all_msgs) + len(tool_messages),
+                evidence_ledger=session_ledger,
+                last_wave_envelopes=last_wave_env_dicts,
+            ),
         }
 
     def _route_after_model(state: StrataAgentState) -> str:
@@ -1227,6 +1923,13 @@ def create_strata_agent(
         if not tool_calls or turn >= max_turns:
             return END
         return "tools"
+
+    def _route_after_tools(state: StrataAgentState) -> str:
+        messages = state.get("messages") or []
+        last_msg = messages[-1] if messages else None
+        if isinstance(last_msg, AIMessage):
+            return END
+        return "model"
 
     def _model_node_sync(
         state: StrataAgentState,
@@ -1245,7 +1948,7 @@ def create_strata_agent(
     workflow.add_node("tools", RunnableLambda(_tools_node_sync, afunc=_tools_node))
     workflow.set_entry_point("model")
     workflow.add_conditional_edges("model", _route_after_model, {"tools": "tools", END: END})
-    workflow.add_edge("tools", "model")
+    workflow.add_conditional_edges("tools", _route_after_tools, {"model": "model", END: END})
 
     graph = workflow.compile(checkpointer=checkpointer, name=name)
 
@@ -1262,9 +1965,11 @@ def create_strata_agent(
         "enable_handles": enable_handles,
         "enable_eag": enable_eag,
         "enable_constant_abi": enable_constant_abi,
-        "enable_epoch_folding": enable_epoch_folding,
+        "enable_epoch_folding": effective_epoch_folding,
+        "enable_epoch_folding_setting": enable_epoch_folding,
         "enable_prefix_subagents": enable_prefix_subagents,
         "enable_fast_path": enable_fast_path,
+        "enable_deterministic_synthesis": enable_deterministic_synthesis,
     }
     return graph
 

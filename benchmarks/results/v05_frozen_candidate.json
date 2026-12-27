@@ -1,0 +1,146 @@
+{
+  "locked_at_utc": "2026-12-27T02:06:41.229049+00:00",
+  "strata_version": "0.5.0",
+  "pytest_status": "134 passed in 15.64s",
+  "holdout_module_imported_at_freeze": false,
+  "cycle1_spend_usd": 0.997949,
+  "cycle1_sanity_spend_usd": 0.051987,
+  "cycle2_t5_sanity_spend_usd": 0.001175,
+  "cycle2_spend_usd": 0.577419,
+  "cumulative_pre_holdout_spend_usd": 1.62853,
+  "hard_stop_usd": 4.5,
+  "src_sha256": {
+    "src/strata_react/__init__.py": "850d25fc0450568f667df8b8a8f8e410263eaeb6eba49cbc85a05d066c0afe0d",
+    "src/strata_react/abi.py": "7d6f967ee8db3f989c6bc0adf096174ac37d4f5f77cef36baa9082137c89b4a7",
+    "src/strata_react/agent.py": "effe5e6fe71e510d01a172ddbbb6e774432ccc27852f962b99145ebda5695be2",
+    "src/strata_react/eag.py": "be1fd33b1ee7b3302558e1037973d429daff9cb7c1698468f0b11ed26825101b",
+    "src/strata_react/epochs.py": "4ee97cd3ee57c29b04c290a103e790fbe6ebf1223198628c4d4d22b1cbbd28ce",
+    "src/strata_react/escalation.py": "76de2364f88993edd88b850d94c6468ef0087d758e3784bbd1442b2877e1cf6e",
+    "src/strata_react/futures.py": "68fdfe0bef10f802aacdc52629852b50aa2aaa99056473b7e75860b98817fa60",
+    "src/strata_react/handles.py": "e76ec6e66586b314096115db4a0ade9a69b296ec09eb2c39eb658f182815d8aa",
+    "src/strata_react/middleware.py": "661bb3edcb658543eb7a28808b3401358d73effcc337ca2039b2ab83536fac03",
+    "src/strata_react/physics.py": "fb74f7c4ff9ad72d9531c2637e97105cb5fe3ab601b5107c3a8c5282a900a2eb",
+    "src/strata_react/swarm_runtime.py": "e413ee521e314641677f6e8794cd4b8a9bd29c03cc7cfe47a66eeeebfcd7c413",
+    "src/strata_react/types.py": "0dc9e6c237ae469734f10accde767851ba8bc7a9ebc46b9ae89de76dc6417e94"
+  },
+  "feature_decisions": {
+    "feature_1_model_aware_fold": {
+      "verdict": "DEFAULT_ON",
+      "setting": {
+        "enable_epoch_folding": "auto",
+        "max_context_tokens": 110000
+      },
+      "note": "Auto-OFF for gpt-6-luna and gpt-6.1-terra; emergency ceiling safety at 110k tokens."
+    },
+    "feature_2_event_driven_scheduler": {
+      "verdict": "DEFAULT_ON",
+      "setting": {
+        "subagent_scheduler_mode": "event_driven",
+        "on_dependency_failure": "abort"
+      },
+      "note": "Eliminates subwave barrier stalls between independent branches and dependent verifiers."
+    },
+    "feature_3_future_handles_and_evidence_ledger": {
+      "verdict": "DEFAULT_ON",
+      "setting": {
+        "evidence_ledger": true,
+        "idempotent_write_guard": true,
+        "future_handles": true
+      },
+      "note": "Eliminated T1 w>=2 double-writes (4/40 -> 0/20, dup_writes_prevented=5 live). Sequential distinct-SHA edits to same file stay strict (conflicting_writes_count=1)."
+    },
+    "feature_4_critical_path_adaptive_speculation": {
+      "verdict": "OPT_IN",
+      "setting": {
+        "default_speculation_mode": "off",
+        "opt_in_speculation_mode": "adaptive"
+      },
+      "note": "Post-mutation gating + thread-safe sandbox drain eliminated FileNotFoundError (3->0) and discarded cost ($0.02152->$0.00000). Evaluated separately as opt-in on VH1 & VH3."
+    },
+    "feature_5_runtime_luna_to_terra_escalation": {
+      "verdict": "OPT_IN",
+      "setting": {
+        "wrapper": "create_escalating_strata_agent",
+        "runtime_only_triggers": true
+      },
+      "note": "Cut cost -86.9% to -91.2% on T5/T2 with 0 unnecessary escalations/false passes on validated checks. Prose-only arithmetic hallucinations outside unit-test suites remain an honest boundary."
+    },
+    "feature_6_deterministic_final_synthesis": {
+      "verdict": "DEFAULT_ON",
+      "setting": {
+        "enable_deterministic_synthesis": true,
+        "narrative_fallback": true,
+        "latest_verification_failed_guard": true
+      },
+      "note": "T1 Terra elided 25% -> 100%, dCost=-21.44%, dWall=-37.73%; T4 prose control 0/2 elided; #133 blocks synthesis on generic <KEY>=FAIL even with w=0."
+    }
+  },
+  "frozen_arms": {
+    "v04_luna": {
+      "model_profile": "luna",
+      "kwargs": {
+        "enable_epoch_folding": false,
+        "subagent_scheduler_mode": "barrier_wave",
+        "enable_deterministic_synthesis": false,
+        "speculation_mode": "off",
+        "use_output_contract": false,
+        "use_spec_factory": false
+      }
+    },
+    "v04_terra": {
+      "model_profile": "terra",
+      "kwargs": {
+        "enable_epoch_folding": false,
+        "subagent_scheduler_mode": "barrier_wave",
+        "enable_deterministic_synthesis": false,
+        "speculation_mode": "off",
+        "use_output_contract": false,
+        "use_spec_factory": false
+      }
+    },
+    "v05_luna": {
+      "model_profile": "luna",
+      "kwargs": {
+        "enable_epoch_folding": "auto",
+        "subagent_scheduler_mode": "event_driven",
+        "enable_deterministic_synthesis": true,
+        "speculation_mode": "off",
+        "use_output_contract": true,
+        "use_spec_factory": false
+      }
+    },
+    "v05_terra": {
+      "model_profile": "terra",
+      "kwargs": {
+        "enable_epoch_folding": "auto",
+        "subagent_scheduler_mode": "event_driven",
+        "enable_deterministic_synthesis": true,
+        "speculation_mode": "off",
+        "use_output_contract": true,
+        "use_spec_factory": false
+      }
+    },
+    "v05_luna_to_terra": {
+      "model_profile": "luna_to_terra",
+      "kwargs": {
+        "enable_epoch_folding": "auto",
+        "subagent_scheduler_mode": "event_driven",
+        "enable_deterministic_synthesis": true,
+        "speculation_mode": "off",
+        "use_output_contract": true,
+        "use_spec_factory": false
+      }
+    },
+    "v05_terra_spec_adaptive": {
+      "model_profile": "terra",
+      "kwargs": {
+        "enable_epoch_folding": "auto",
+        "subagent_scheduler_mode": "event_driven",
+        "enable_deterministic_synthesis": true,
+        "speculation_mode": "adaptive",
+        "use_output_contract": true,
+        "use_spec_factory": true
+      }
+    }
+  }
+}

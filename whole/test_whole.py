@@ -2,9 +2,22 @@
 import json,asyncio
 import pytest,httpx
 from unittest.mock import patch
-from . import run
-from .run import Bench,L,W
+from . import run,opt
+from .run import Bench,L,W,create_strata_agent as create_agent
 from benchmarks.live_models import LiveDirectOpenAIChatModel
+
+def legacy_graph(**kwargs):
+    """Use the v0.4 wave barrier expected by the frozen W5 instrumentation."""
+    return create_agent(**kwargs, subagent_scheduler_mode="barrier_wave",
+                        enable_deterministic_synthesis=False)
+
+legacy_wave=opt.Combined.wave
+async def scoped_wave(self,tasks,synthesis_mode='handles',parent_config=None,**scoped):
+    """Pass the v0.5 request-scoped context around the frozen v0.4 controller."""
+    old=self.old
+    self.old=lambda specs,**kw:old(specs,**kw,**scoped)
+    try:return await legacy_wave(self,tasks,synthesis_mode=synthesis_mode,parent_config=parent_config)
+    finally:self.old=old
 
 def replay(case,mode='combo'):
     counts={}
@@ -57,7 +70,8 @@ def replay(case,mode='combo'):
                 f.write_text(f.read_text().replace(old,new))
         return s
     b.fixture=varied
-    with patch.object(httpx.AsyncClient,'send',respond):
+    with (patch.object(httpx.AsyncClient,'send',respond), patch.object(run,'create_strata_agent',legacy_graph),
+          patch.object(opt.Combined,'wave',scoped_wave)):
         result=b.run()
     assert not result['error'],result['reasons']
     return result
@@ -79,7 +93,8 @@ def test_closed_loop(case):
         assert all(x in r['final'] for x in ('731','901ms','87%')) and '412' not in r['final']
     else:assert r['strict']
     if case=='duplicate':
-        assert sum(e['op']=='duplicate_request' for e in r['events'])==1
+        # v0.5 IdempotentWriteGuard blocks the repeat before it reaches the tool.
+        assert sum(e['op'] in ('patch_queue_retry','duplicate_request') for e in r['events'])==1
         assert sum(e['op']=='patch_queue_retry' for e in r['events'])==1
 
 def test_comparator_does_not_speculate():

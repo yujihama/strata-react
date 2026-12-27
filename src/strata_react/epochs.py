@@ -22,6 +22,7 @@ import tiktoken
 from strata_react.types import EpochCheckpoint, HandleDigest
 
 MAX_CACHE_BREAKPOINTS = 4
+NO_FOLD_DEFAULT_MODEL_PREFIXES: tuple[str, ...] = ("gpt-6-luna", "gpt-6.1-terra")
 _CACHE_CONTROL_EPHEMERAL = {"type": "ephemeral"}
 _HANDLE_ID_RE = re.compile(r"\$h(?:_[a-zA-Z0-9_]+|\d+)")
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -258,6 +259,73 @@ def _should_fold_fallback(
     return keep_cost > fold_cost
 
 
+def extract_model_name(model: Any) -> str:
+    """Extract a canonical model identifier from strings, chat models, bindings, or dicts."""
+    seen: set[int] = set()
+
+    def _walk(obj: Any) -> str:
+        if obj is None or isinstance(obj, (int, float, bool, bytes)):
+            return ""
+        if isinstance(obj, str):
+            return obj.strip()
+        obj_id = id(obj)
+        if obj_id in seen:
+            return ""
+        seen.add(obj_id)
+        if isinstance(obj, dict):
+            for key in ("model_name", "model", "name"):
+                val = obj.get(key)
+                if val:
+                    found = _walk(val)
+                    if found:
+                        return found
+            return ""
+        bound = getattr(obj, "bound", None)
+        if bound is not None and bound is not obj:
+            found = _walk(bound)
+            if found:
+                return found
+        for attr in ("model_name", "model"):
+            val = getattr(obj, attr, None)
+            if val is not None and val is not obj:
+                found = _walk(val)
+                if found:
+                    return found
+        return ""
+
+    return _walk(model)
+
+
+def resolve_epoch_folding_policy(
+    model: Any,
+    enable_epoch_folding: bool | str | None = "auto",
+) -> bool:
+    """Resolve whether epoch folding is enabled for `model` and mode `enable_epoch_folding`.
+
+    - Explicit `bool` values are honored verbatim.
+    - `"auto"` or `None` disables default epoch folding for models matching
+      `NO_FOLD_DEFAULT_MODEL_PREFIXES` (`gpt-6-luna`, `gpt-6.1-terra`, including
+      provider-prefixed forms like `openai/gpt-6-luna`), and enables it otherwise.
+    - Any other value raises `ValueError`.
+    """
+    if isinstance(enable_epoch_folding, bool):
+        return enable_epoch_folding
+    if enable_epoch_folding is None or (
+        isinstance(enable_epoch_folding, str)
+        and enable_epoch_folding.strip().lower() == "auto"
+    ):
+        name = extract_model_name(model).lower()
+        bare = name.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+        for prefix in NO_FOLD_DEFAULT_MODEL_PREFIXES:
+            if name.startswith(prefix) or bare.startswith(prefix):
+                return False
+        return True
+    raise ValueError(
+        f"Invalid enable_epoch_folding mode {enable_epoch_folding!r}; "
+        "expected bool, 'auto', or None."
+    )
+
+
 def _wire_shift_fold_positive(
     *,
     droppable_tokens: int,
@@ -302,6 +370,7 @@ class StratifiedContextManager:
         fold_cache_hit_weight: float = 0.1,
         fold_write_weight: float = 1.25,
         fold_account_for_tail_shift: bool = False,
+        max_context_tokens: int | None = None,
         _tier0_override: str | None = None,
         _pinned_task_message: HumanMessage | None = None,
         _tier1_checkpoints: list[EpochCheckpoint] | None = None,
@@ -320,6 +389,8 @@ class StratifiedContextManager:
             raise ValueError("fold_cache_hit_weight must be >= 0.0")
         if fold_write_weight < 0.0:
             raise ValueError("fold_write_weight must be >= 0.0")
+        if max_context_tokens is not None and max_context_tokens < 0:
+            raise ValueError("max_context_tokens must be >= 0 or None")
         self.encoding_name = encoding_name
         self.tier1_5_breakpoint_min_tokens = tier1_5_breakpoint_min_tokens
         self.pin_tier2_tail = pin_tier2_tail
@@ -331,6 +402,7 @@ class StratifiedContextManager:
         self.fold_cache_hit_weight = fold_cache_hit_weight
         self.fold_write_weight = fold_write_weight
         self.fold_account_for_tail_shift = fold_account_for_tail_shift
+        self.max_context_tokens = max_context_tokens
 
         self._tier0_text: str = (
             _tier0_override
@@ -741,6 +813,14 @@ class StratifiedContextManager:
         self._ai_turns_in_epoch = 0
         return _snapshot_checkpoint(checkpoint)
 
+    def needs_emergency_context_fold(self, inflight_extra_tokens: int = 0) -> bool:
+        """Return True iff total context (+ inflight tokens) breaches `max_context_tokens`."""
+        if self.max_context_tokens is None or self.max_context_tokens <= 0:
+            return False
+        if len(self._tier2_messages) < 2:
+            return False
+        return (self.total_tokens() + max(0, int(inflight_extra_tokens))) >= self.max_context_tokens
+
     def fork_for_subagent(
         self,
         role_capsule: str,
@@ -761,6 +841,7 @@ class StratifiedContextManager:
             fold_cache_hit_weight=self.fold_cache_hit_weight,
             fold_write_weight=self.fold_write_weight,
             fold_account_for_tail_shift=self.fold_account_for_tail_shift,
+            max_context_tokens=self.max_context_tokens,
             _tier0_override=self._tier0_text,
             _pinned_task_message=self._pinned_task_message if share_tier1 else None,
             _tier1_checkpoints=self._tier1_checkpoints if share_tier1 else [],
@@ -780,7 +861,10 @@ __all__ = [
     "DEFAULT_KERNEL_CONSTITUTION",
     "LEAF_SUBAGENT_TIER1_5_CONTRACT",
     "MAX_CACHE_BREAKPOINTS",
+    "NO_FOLD_DEFAULT_MODEL_PREFIXES",
     "StratifiedContextManager",
     "count_tokens",
+    "extract_model_name",
+    "resolve_epoch_folding_policy",
     "strip_bound_reasoning_blocks",
 ]

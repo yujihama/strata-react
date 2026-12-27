@@ -19,6 +19,8 @@ from strata_react.physics import (
     optimal_eag_horizon,
     should_fold_epoch,
     simulate_wire_trace,
+    speculative_critical_path_utility,
+    staged_escalation_expected_cost,
     summarize_repeated_trials,
     wire_fold_breakeven_calls,
     wire_fold_breakeven_dropped_tokens,
@@ -796,3 +798,102 @@ def test_gpt6_idealized_and_wire_fold_breakeven_math() -> None:
     assert wire_fold_breakeven_dropped_tokens(5, 55.0, 200.0, 100.0, 1.0, 1.0) == 55.0
     with pytest.raises(ValueError, match="remaining_calls"):
         wire_fold_net_savings_usd(1000.0, -1)
+
+
+def test_speculative_critical_path_utility_and_staged_escalation() -> None:
+    # W5 non-critical verifier topology: parallel sibling (7.0s) masks upstream+target (1.5+4.0=5.5s).
+    w5 = speculative_critical_path_utility(
+        hit_prob=0.95,
+        upstream_rem_s=1.5,
+        target_dur_s=4.0,
+        other_parallel_rem_s=7.0,
+        recover_overhead_s=0.5,
+        extra_cost_usd=0.0005,
+        cost_per_sec_tradeoff_usd=0.002,
+    )
+    assert math.isclose(float(w5["baseline_wave_rem_s"]), 7.0, rel_tol=1e-9)
+    assert math.isclose(float(w5["spec_hit_wave_rem_s"]), 7.0, rel_tol=1e-9)
+    assert math.isclose(float(w5["critical_path_saved_s"]), 0.0, abs_tol=1e-12)
+    assert w5["should_speculate"] is False
+
+    # Critical-verifier topology: upstream (4.5s) + target (4.5s) = 9.0s >> other parallel (1.0s).
+    crit = speculative_critical_path_utility(
+        hit_prob=0.90,
+        upstream_rem_s=4.5,
+        target_dur_s=4.5,
+        other_parallel_rem_s=1.0,
+        recover_overhead_s=0.5,
+        extra_cost_usd=0.0005,
+        cost_per_sec_tradeoff_usd=0.002,
+    )
+    assert math.isclose(float(crit["baseline_wave_rem_s"]), 9.0, rel_tol=1e-9)
+    assert math.isclose(float(crit["spec_hit_wave_rem_s"]), 4.5, rel_tol=1e-9)
+    assert math.isclose(float(crit["critical_path_saved_s"]), 4.5, rel_tol=1e-9)
+    expected_saved = 0.90 * 4.5 - 0.10 * 0.5
+    assert math.isclose(float(crit["expected_time_saved_s"]), expected_saved, rel_tol=1e-9)
+    assert math.isclose(float(crit["net_utility"]), expected_saved * 0.002 - 0.0005, rel_tol=1e-9)
+    assert crit["should_speculate"] is True
+
+    # Low hit probability flips utility negative even when critical_path_saved_s > 0.
+    miss = speculative_critical_path_utility(
+        hit_prob=0.10,
+        upstream_rem_s=4.5,
+        target_dur_s=4.5,
+        other_parallel_rem_s=1.0,
+        recover_overhead_s=2.0,
+        extra_cost_usd=0.001,
+        cost_per_sec_tradeoff_usd=0.002,
+    )
+    assert float(miss["critical_path_saved_s"]) > 0.0
+    assert float(miss["net_utility"]) < 0.0
+    assert miss["should_speculate"] is False
+
+    with pytest.raises(ValueError, match="hit_prob"):
+        speculative_critical_path_utility(
+            hit_prob=1.2,
+            upstream_rem_s=1.0,
+            target_dur_s=1.0,
+            other_parallel_rem_s=0.0,
+            recover_overhead_s=0.1,
+            extra_cost_usd=0.0,
+        )
+
+    # Staged escalation math (Luna-first -> Terra on failure).
+    perfect = staged_escalation_expected_cost(
+        luna_cost_usd=0.002,
+        terra_cost_usd=0.011,
+        luna_pass_rate=1.0,
+    )
+    assert math.isclose(perfect["escalation_prob"], 0.0, abs_tol=1e-12)
+    assert math.isclose(perfect["expected_cost_usd"], 0.002, rel_tol=1e-9)
+
+    zero = staged_escalation_expected_cost(
+        luna_cost_usd=0.002,
+        terra_cost_usd=0.011,
+        luna_pass_rate=0.0,
+    )
+    assert math.isclose(zero["escalation_prob"], 1.0, rel_tol=1e-9)
+    assert math.isclose(zero["expected_cost_usd"], 0.013, rel_tol=1e-9)
+
+    mix = staged_escalation_expected_cost(
+        luna_cost_usd=0.002,
+        terra_cost_usd=0.011,
+        luna_pass_rate=0.90,
+        false_pass_rate=0.02,
+        unnecessary_escalation_rate=0.05,
+    )
+    expected_esc = 0.10 * 0.98 + 0.90 * 0.05
+    expected_cost = 0.002 + expected_esc * 0.011
+    assert math.isclose(mix["escalation_prob"], expected_esc, rel_tol=1e-9)
+    assert math.isclose(mix["expected_cost_usd"], expected_cost, rel_tol=1e-9)
+    assert math.isclose(mix["false_pass_prob"], 0.10 * 0.02, rel_tol=1e-9)
+    assert math.isclose(mix["effective_pass_rate"], 0.90 + 0.10 * 0.98, rel_tol=1e-9)
+    assert mix["savings_vs_terra_usd"] > 0.0
+
+    with pytest.raises(ValueError, match="luna_pass_rate"):
+        staged_escalation_expected_cost(
+            luna_cost_usd=0.002,
+            terra_cost_usd=0.011,
+            luna_pass_rate=-0.1,
+        )
+

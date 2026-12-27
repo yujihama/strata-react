@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 import json
 import re
 from typing import Any
+import uuid
 
 from deepagents.backends.protocol import BackendConsumer, BackendProtocol
 from langchain.agents.middleware.types import (
@@ -26,13 +27,25 @@ from langchain.agents.middleware.types import (
     ModelResponse,
     ToolCallRequest,
 )
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    RemoveMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.tools import BaseTool, StructuredTool
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from pydantic import BaseModel, Field
 
 from strata_react.agent import make_handle_store_for_backend
 from strata_react.eag import EAGExecutor
-from strata_react.epochs import count_tokens, strip_bound_reasoning_blocks
+from strata_react.epochs import (
+    count_tokens,
+    resolve_epoch_folding_policy,
+    strip_bound_reasoning_blocks,
+)
 from strata_react.handles import HandleStore, looks_like_error
 from strata_react.swarm_runtime import parse_eag_plan, render_eag_observation
 
@@ -147,6 +160,25 @@ def _is_checkpoint_message(msg: BaseMessage) -> bool:
     )
 
 
+def _ensure_message_ids(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
+    out: list[BaseMessage] = []
+    for msg in messages:
+        if getattr(msg, "id", None):
+            out.append(msg)
+        else:
+            out.append(msg.model_copy(update={"id": str(uuid.uuid4())}))
+    return out
+
+
+def _mark_pre_fold(msg: BaseMessage) -> BaseMessage:
+    cleaned = strip_bound_reasoning_blocks(msg)
+    if isinstance(cleaned, AIMessage):
+        kw = dict(getattr(cleaned, "additional_kwargs", None) or {})
+        kw["strata_pre_fold"] = True
+        return cleaned.model_copy(update={"additional_kwargs": kw})
+    return cleaned
+
+
 def _run_coro_sync(coro: Any) -> Any:
     try:
         asyncio.get_running_loop()
@@ -178,7 +210,9 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         offload_threshold_bytes: int = 2048,
         preview_chars: int = 280,
         enable_data_plane_tools: bool = True,
-        enable_epoch_folding: bool = True,
+        enable_epoch_folding: bool | str = "auto",
+        model: Any = None,
+        max_context_tokens: int | None = 110_000,
         min_tier2_tokens_for_auto_fold: int = 4500,
         min_turns_between_folds: int = 4,
         keep_tail_messages: int = 6,
@@ -191,7 +225,15 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         self.offload_threshold_bytes = max(0, int(offload_threshold_bytes))
         self.preview_chars = max(32, int(preview_chars))
         self.enable_data_plane_tools = bool(enable_data_plane_tools)
-        self.enable_epoch_folding = bool(enable_epoch_folding)
+        self._epoch_folding_setting: bool | str = enable_epoch_folding
+        self._model: Any = model
+        self._resolved_runtime_model: bool = model is not None
+        self.max_context_tokens: int | None = (
+            int(max_context_tokens) if max_context_tokens is not None else None
+        )
+        self.enable_epoch_folding: bool = resolve_epoch_folding_policy(
+            model, enable_epoch_folding
+        )
         self.min_tier2_tokens_for_auto_fold = max(0, int(min_tier2_tokens_for_auto_fold))
         self.min_turns_between_folds = max(1, int(min_turns_between_folds))
         self.keep_tail_messages = max(2, int(keep_tail_messages))
@@ -204,6 +246,15 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         )
         self.stats: dict[str, int] = {}
         self.reset_stats()
+
+    def _resolve_policy_from_model(self, candidate_model: Any) -> None:
+        if self._resolved_runtime_model or candidate_model is None:
+            return
+        self._model = candidate_model
+        self._resolved_runtime_model = True
+        self.enable_epoch_folding = resolve_epoch_folding_policy(
+            candidate_model, self._epoch_folding_setting
+        )
 
     def _build_dp_executor(self) -> EAGExecutor:
         return EAGExecutor(
@@ -226,6 +277,7 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
             "dp_dag_calls": 0,
             "inspect_calls": 0,
             "epoch_folds_applied": 0,
+            "emergency_folds_applied": 0,
             "handles_stored": len(self.handle_store.all_ids()),
         }
 
@@ -358,13 +410,30 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         return self._maybe_offload_tool_message(tool_name, result)
 
     def _maybe_fold_messages(self, messages: Sequence[BaseMessage]) -> list[BaseMessage] | None:
-        if not self.enable_epoch_folding or len(messages) <= self.keep_tail_messages:
+        if len(messages) <= 2:
+            return None
+        if not self.enable_epoch_folding and (
+            self.max_context_tokens is None or self.max_context_tokens <= 0
+        ):
             return None
 
         total_tokens = sum(
             count_tokens(_serialize_message_for_count(m), self.encoding_name) for m in messages
         )
-        if total_tokens < self.min_tier2_tokens_for_auto_fold:
+        is_emergency = bool(
+            self.max_context_tokens is not None
+            and self.max_context_tokens > 0
+            and total_tokens >= self.max_context_tokens
+        )
+        if not self.enable_epoch_folding and not is_emergency:
+            return None
+
+        effective_keep_tail = (
+            self.keep_tail_messages if not is_emergency else min(self.keep_tail_messages, 2)
+        )
+        if len(messages) <= effective_keep_tail:
+            return None
+        if not is_emergency and total_tokens < self.min_tier2_tokens_for_auto_fold:
             return None
 
         # Locate the pinned initial user HumanMessage (never folded or truncated).
@@ -385,13 +454,18 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
             prior_checkpoints += 1
             fold_start += 1
 
+        # Count only NEW AI turns emitted after the prior checkpoint (excluding
+        # retained pre-fold tail AIMessages so cooldown matches real turns elapsed).
         ai_turns_since_fold = sum(
-            1 for msg in messages[fold_start:] if isinstance(msg, AIMessage)
+            1
+            for msg in messages[fold_start:]
+            if isinstance(msg, AIMessage)
+            and not (getattr(msg, "additional_kwargs", None) or {}).get("strata_pre_fold")
         )
-        if ai_turns_since_fold < self.min_turns_between_folds:
+        if not is_emergency and ai_turns_since_fold < self.min_turns_between_folds:
             return None
 
-        tail_start = max(fold_start, len(messages) - self.keep_tail_messages)
+        tail_start = max(fold_start, len(messages) - effective_keep_tail)
         # Never split a ToolMessage away from its preceding AIMessage(tool_calls=...).
         while tail_start > fold_start and isinstance(messages[tail_start], ToolMessage):
             tail_start -= 1
@@ -403,14 +477,16 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         handles: list[str] = []
         facts: list[str] = []
         for msg in older_slice:
-            text = _extract_plain_text(msg.content)
+            cleaned = strip_bound_reasoning_blocks(msg)
+            text = _extract_plain_text(cleaned.content)
             for match in _HANDLE_ID_RE.findall(text):
                 if match not in seen_h:
                     seen_h.add(match)
                     handles.append(match)
         for msg in reversed(older_slice):
             if isinstance(msg, (AIMessage, ToolMessage)):
-                snippet = _normalize_oneline(_extract_plain_text(msg.content))
+                cleaned = strip_bound_reasoning_blocks(msg)
+                snippet = _normalize_oneline(_extract_plain_text(cleaned.content))
                 if snippet:
                     if len(snippet) > 64:
                         snippet = snippet[:61].rstrip() + "..."
@@ -423,24 +499,42 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         handles_str = ",".join(handles[:10]) if handles else "none"
         facts_str = "; ".join(facts) if facts else "none"
         checkpoint_msg = HumanMessage(
+            id=f"strata_cp_{epoch_id}_{uuid.uuid4().hex[:8]}",
             content=(
                 f"{_CHECKPOINT_PREFIX} {epoch_id}] folded={len(older_slice)} msgs "
                 f"| handles={handles_str} | facts={facts_str}"
-            )
+            ),
         )
-        surviving_tail = [strip_bound_reasoning_blocks(msg) for msg in messages[tail_start:]]
+        surviving_tail = [_mark_pre_fold(msg) for msg in messages[tail_start:]]
         self.stats["epoch_folds_applied"] += 1
-        return [*messages[:fold_start], checkpoint_msg, *surviving_tail]
+        if is_emergency:
+            self.stats["emergency_folds_applied"] += 1
+        return _ensure_message_ids([*messages[:fold_start], checkpoint_msg, *surviving_tail])
+
+    def before_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        self._resolve_policy_from_model(getattr(runtime, "model", None))
+        messages = list((state or {}).get("messages") or ())
+        folded = self._maybe_fold_messages(messages)
+        if folded is None:
+            return None
+        return {"messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *folded]}
+
+    async def abefore_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        return self.before_model(state, runtime)
 
     def _prepare_model_request(self, request: ModelRequest) -> ModelRequest:
+        self._resolve_policy_from_model(getattr(request, "model", None))
         overrides: dict[str, Any] = {}
         new_sys = _append_protocol_to_system_message(request.system_message)
         if new_sys is not request.system_message:
             overrides["system_message"] = new_sys
 
-        folded = self._maybe_fold_messages(list(request.messages or ()))
-        if folded is not None:
-            overrides["messages"] = folded
+        # In graph execution (runtime is present), folding is persisted via before_model /
+        # abefore_model so post-fold calls never double-fold or re-fold raw history.
+        if getattr(request, "runtime", None) is None:
+            folded = self._maybe_fold_messages(list(request.messages or ()))
+            if folded is not None:
+                overrides["messages"] = folded
 
         return request.override(**overrides) if overrides else request
 

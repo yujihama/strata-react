@@ -1224,3 +1224,95 @@ def wire_fold_breakeven_dropped_tokens(
         return float(checkpoint_tokens)
     rewritten = checkpoint_tokens + shifted_tail_tokens + prior_epoch_tokens
     return checkpoint_tokens + ((rho - 1.0) / remaining_calls) * rewritten
+
+
+def speculative_critical_path_utility(
+    *,
+    hit_prob: float,
+    upstream_rem_s: float,
+    target_dur_s: float,
+    other_parallel_rem_s: float,
+    recover_overhead_s: float,
+    extra_cost_usd: float,
+    cost_per_sec_tradeoff_usd: float = 0.002,
+) -> dict[str, float | bool]:
+    """Decision rule for launching a speculative downstream task on a parallel wave.
+
+    Only pays off when the upstream -> target chain actually sits on the wave's
+    critical path (`critical_path_saved_s > 0`) AND expected latency value exceeds
+    recovery overhead and extra API/compute cost.
+    """
+    if not (0.0 <= hit_prob <= 1.0):
+        raise ValueError(f"hit_prob must be in [0.0, 1.0], got {hit_prob}")
+    if upstream_rem_s < 0.0 or target_dur_s < 0.0 or other_parallel_rem_s < 0.0:
+        raise ValueError("duration arguments must be >= 0.0")
+    if recover_overhead_s < 0.0 or extra_cost_usd < 0.0 or cost_per_sec_tradeoff_usd < 0.0:
+        raise ValueError("overhead and cost arguments must be >= 0.0")
+
+    baseline_wave_rem_s = max(other_parallel_rem_s, upstream_rem_s + target_dur_s)
+    spec_hit_wave_rem_s = max(other_parallel_rem_s, upstream_rem_s, target_dur_s)
+    critical_path_saved_s = max(0.0, baseline_wave_rem_s - spec_hit_wave_rem_s)
+    expected_time_saved_s = (
+        hit_prob * critical_path_saved_s - (1.0 - hit_prob) * recover_overhead_s
+    )
+    net_utility = expected_time_saved_s * cost_per_sec_tradeoff_usd - extra_cost_usd
+    return {
+        "baseline_wave_rem_s": baseline_wave_rem_s,
+        "spec_hit_wave_rem_s": spec_hit_wave_rem_s,
+        "critical_path_saved_s": critical_path_saved_s,
+        "expected_time_saved_s": expected_time_saved_s,
+        "net_utility": net_utility,
+        "should_speculate": bool(critical_path_saved_s > 0.0 and net_utility > 0.0),
+    }
+
+
+def staged_escalation_expected_cost(
+    *,
+    luna_cost_usd: float,
+    terra_cost_usd: float,
+    luna_pass_rate: float,
+    false_pass_rate: float = 0.0,
+    unnecessary_escalation_rate: float = 0.0,
+) -> dict[str, float]:
+    """Expected cost and reliability of Luna-first staged escalation to Terra.
+
+    `false_pass_rate`: probability a failing Luna run slips past the verifier un-escalated.
+    `unnecessary_escalation_rate`: probability a passing Luna run still escalates to Terra.
+    """
+    if luna_cost_usd < 0.0 or terra_cost_usd < 0.0:
+        raise ValueError("costs must be >= 0.0")
+    for name, val in (
+        ("luna_pass_rate", luna_pass_rate),
+        ("false_pass_rate", false_pass_rate),
+        ("unnecessary_escalation_rate", unnecessary_escalation_rate),
+    ):
+        if not (0.0 <= val <= 1.0):
+            raise ValueError(f"{name} must be in [0.0, 1.0], got {val}")
+
+    p_fail = 1.0 - luna_pass_rate
+    p_true_esc = p_fail * (1.0 - false_pass_rate)
+    p_false_pass = p_fail * false_pass_rate
+    p_unnec_esc = luna_pass_rate * unnecessary_escalation_rate
+    escalation_prob = min(1.0, p_true_esc + p_unnec_esc)
+    expected_cost_usd = luna_cost_usd + escalation_prob * terra_cost_usd
+    savings_vs_terra_usd = terra_cost_usd - expected_cost_usd
+    savings_vs_terra_pct = (
+        (savings_vs_terra_usd / terra_cost_usd) * 100.0 if terra_cost_usd > 0.0 else 0.0
+    )
+    effective_pass_rate = luna_pass_rate + p_true_esc
+    cost_per_expected_success_usd = (
+        expected_cost_usd / effective_pass_rate if effective_pass_rate > 0.0 else math.inf
+    )
+    return {
+        "luna_only_cost_usd": luna_cost_usd,
+        "always_terra_cost_usd": terra_cost_usd,
+        "escalation_prob": escalation_prob,
+        "true_escalation_prob": p_true_esc,
+        "unnecessary_escalation_prob": p_unnec_esc,
+        "false_pass_prob": p_false_pass,
+        "effective_pass_rate": effective_pass_rate,
+        "expected_cost_usd": expected_cost_usd,
+        "savings_vs_terra_usd": savings_vs_terra_usd,
+        "savings_vs_terra_pct": savings_vs_terra_pct,
+        "cost_per_expected_success_usd": cost_per_expected_success_usd,
+    }
