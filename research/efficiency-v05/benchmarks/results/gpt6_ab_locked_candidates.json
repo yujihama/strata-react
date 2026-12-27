@@ -1,0 +1,325 @@
+{
+  "schema_version": 1,
+  "locked_at_utc": "2026-12-26T13:43:24Z",
+  "source_screening_file": "benchmarks/results/gpt6_ab_phase_b_screening.json",
+  "source_screening_generated_at_utc": "2026-12-26T13:42:00Z",
+  "holdout_seal_note": "Written strictly from tuning tasks (M1, P1) ONLY before importing or executing H1/H2.",
+  "interleaved_rotation_rule": {
+    "k_mod_3_eq_1": [
+      "v04_default",
+      "no_fold",
+      "model_breakeven_keep_tail"
+    ],
+    "k_mod_3_eq_2": [
+      "no_fold",
+      "model_breakeven_keep_tail",
+      "v04_default"
+    ],
+    "k_mod_3_eq_0": [
+      "model_breakeven_keep_tail",
+      "v04_default",
+      "no_fold"
+    ]
+  },
+  "confirm_trials_per_arm": 10,
+  "models": {
+    "gpt-6.1-terra": {
+      "locked_arms": [
+        "v04_default",
+        "no_fold",
+        "model_breakeven_keep_tail"
+      ],
+      "arms": {
+        "v04_default": {
+          "create_strata_agent_kwargs": {
+            "enable_epoch_folding": true,
+            "fold_cache_hit_weight": 0.1,
+            "fold_write_weight": 1.25,
+            "fold_account_for_tail_shift": false,
+            "keep_tail_on_auto_fold": true,
+            "min_tier2_tokens_for_auto_fold": 4500,
+            "min_turns_between_folds": 4,
+            "fold_expected_remaining_turns": 6
+          },
+          "selection_rationale": "Unmodified v0.4 control baseline (4500 tok / 4 turns / keep_tail=True / rho=12.5).",
+          "screening_metrics": {
+            "M1": {
+              "n": 3,
+              "semantic_pass_count": 3,
+              "strict_pass_count": 3,
+              "cost_per_correct_usd": 0.018896,
+              "wall_median_s": 29.989,
+              "wall_iqr_s": 1.822,
+              "folds_mean": 1.0,
+              "folds_min": 1,
+              "folds_max": 1,
+              "cost_4way_shares": {
+                "cache_write": 0.6418,
+                "cache_read": 0.0908,
+                "uncached_input": 0.0017,
+                "output": 0.2657
+              }
+            },
+            "P1": {
+              "n": 3,
+              "semantic_pass_count": 3,
+              "strict_pass_count": 3,
+              "cost_per_correct_usd": 0.014005,
+              "wall_median_s": 34.076,
+              "wall_iqr_s": 10.68,
+              "folds_mean": 0.0,
+              "folds_min": 0,
+              "folds_max": 0,
+              "cost_4way_shares": {
+                "cache_write": 0.4825,
+                "cache_read": 0.0884,
+                "uncached_input": 0.0018,
+                "output": 0.4273
+              }
+            }
+          }
+        },
+        "no_fold": {
+          "create_strata_agent_kwargs": {
+            "enable_epoch_folding": false
+          },
+          "selection_rationale": "Zero-shift/zero-rewrite candidate: best M1 CPC ($0.018840, -0.3% vs v04_default), 6/6 sem across M1+P1, eliminates 25x rewrite risk.",
+          "screening_metrics": {
+            "M1": {
+              "n": 3,
+              "semantic_pass_count": 3,
+              "strict_pass_count": 3,
+              "cost_per_correct_usd": 0.01884,
+              "wall_median_s": 32.333,
+              "wall_iqr_s": 1.185,
+              "folds_mean": 0.0,
+              "folds_min": 0,
+              "folds_max": 0,
+              "cost_4way_shares": {
+                "cache_write": 0.6168,
+                "cache_read": 0.1337,
+                "uncached_input": 0.0018,
+                "output": 0.2478
+              }
+            },
+            "P1": {
+              "n": 3,
+              "semantic_pass_count": 3,
+              "strict_pass_count": 3,
+              "cost_per_correct_usd": 0.01467,
+              "wall_median_s": 27.873,
+              "wall_iqr_s": 4.856,
+              "folds_mean": 0.0,
+              "folds_min": 0,
+              "folds_max": 0,
+              "cost_4way_shares": {
+                "cache_write": 0.5057,
+                "cache_read": 0.0861,
+                "uncached_input": 0.0016,
+                "output": 0.4065
+              }
+            }
+          }
+        },
+        "model_breakeven_keep_tail": {
+          "create_strata_agent_kwargs": {
+            "enable_epoch_folding": true,
+            "fold_cache_hit_weight": 0.05,
+            "fold_write_weight": 1.25,
+            "fold_account_for_tail_shift": true,
+            "keep_tail_on_auto_fold": true,
+            "min_tier2_tokens_for_auto_fold": 4800,
+            "min_turns_between_folds": 4,
+            "fold_expected_remaining_turns": 6
+          },
+          "selection_rationale": "Shift-aware rho=25.0 candidate preserving active (AI, Tool) tail: 6/6 sem, best P1 CPC ($0.013704, -2.1%), clean f=1.00 on M1 (drop=5,125 vs shift=774).",
+          "screening_metrics": {
+            "M1": {
+              "n": 3,
+              "semantic_pass_count": 3,
+              "strict_pass_count": 3,
+              "cost_per_correct_usd": 0.019422,
+              "wall_median_s": 28.111,
+              "wall_iqr_s": 1.649,
+              "folds_mean": 1.0,
+              "folds_min": 1,
+              "folds_max": 1,
+              "cost_4way_shares": {
+                "cache_write": 0.6517,
+                "cache_read": 0.0877,
+                "uncached_input": 0.0015,
+                "output": 0.2591
+              }
+            },
+            "P1": {
+              "n": 3,
+              "semantic_pass_count": 3,
+              "strict_pass_count": 3,
+              "cost_per_correct_usd": 0.013704,
+              "wall_median_s": 31.592,
+              "wall_iqr_s": 8.679,
+              "folds_mean": 0.0,
+              "folds_min": 0,
+              "folds_max": 0,
+              "cost_4way_shares": {
+                "cache_write": 0.4857,
+                "cache_read": 0.0801,
+                "uncached_input": 0.0017,
+                "output": 0.4325
+              }
+            }
+          }
+        }
+      }
+    },
+    "gpt-6-luna": {
+      "locked_arms": [
+        "v04_default",
+        "no_fold",
+        "model_breakeven_keep_tail"
+      ],
+      "arms": {
+        "v04_default": {
+          "create_strata_agent_kwargs": {
+            "enable_epoch_folding": true,
+            "fold_cache_hit_weight": 0.1,
+            "fold_write_weight": 1.25,
+            "fold_account_for_tail_shift": false,
+            "keep_tail_on_auto_fold": true,
+            "min_tier2_tokens_for_auto_fold": 4500,
+            "min_turns_between_folds": 4,
+            "fold_expected_remaining_turns": 6
+          },
+          "selection_rationale": "Unmodified v0.4 control baseline (4500 tok / 4 turns / keep_tail=True / rho=12.5).",
+          "screening_metrics": {
+            "M1": {
+              "n": 3,
+              "semantic_pass_count": 3,
+              "strict_pass_count": 3,
+              "cost_per_correct_usd": 0.003385,
+              "wall_median_s": 23.411,
+              "wall_iqr_s": 6.078,
+              "folds_mean": 2.333,
+              "folds_min": 2,
+              "folds_max": 3,
+              "cost_4way_shares": {
+                "cache_write": 0.6615,
+                "cache_read": 0.1132,
+                "uncached_input": 0.001,
+                "output": 0.2243
+              }
+            },
+            "P1": {
+              "n": 3,
+              "semantic_pass_count": 1,
+              "strict_pass_count": 2,
+              "cost_per_correct_usd": 0.010542,
+              "wall_median_s": 34.896,
+              "wall_iqr_s": 12.462,
+              "folds_mean": 2.0,
+              "folds_min": 0,
+              "folds_max": 3,
+              "cost_4way_shares": {
+                "cache_write": 0.5715,
+                "cache_read": 0.1275,
+                "uncached_input": 0.0011,
+                "output": 0.3
+              }
+            }
+          }
+        },
+        "no_fold": {
+          "create_strata_agent_kwargs": {
+            "enable_epoch_folding": false
+          },
+          "selection_rationale": "Zero-shift/zero-rewrite candidate: 6/6 sem across M1+P1, best M1 CPC ($0.002561, -24.3% [-40.17, -2.66] vs v04_default), P1 CPC $0.002423 (-77.0%).",
+          "screening_metrics": {
+            "M1": {
+              "n": 3,
+              "semantic_pass_count": 3,
+              "strict_pass_count": 3,
+              "cost_per_correct_usd": 0.002561,
+              "wall_median_s": 22.553,
+              "wall_iqr_s": 1.953,
+              "folds_mean": 0.0,
+              "folds_min": 0,
+              "folds_max": 0,
+              "cost_4way_shares": {
+                "cache_write": 0.5795,
+                "cache_read": 0.1891,
+                "uncached_input": 0.0011,
+                "output": 0.2303
+              }
+            },
+            "P1": {
+              "n": 3,
+              "semantic_pass_count": 3,
+              "strict_pass_count": 3,
+              "cost_per_correct_usd": 0.002423,
+              "wall_median_s": 28.587,
+              "wall_iqr_s": 9.632,
+              "folds_mean": 0.0,
+              "folds_min": 0,
+              "folds_max": 0,
+              "cost_4way_shares": {
+                "cache_write": 0.4452,
+                "cache_read": 0.1753,
+                "uncached_input": 0.0011,
+                "output": 0.3784
+              }
+            }
+          }
+        },
+        "model_breakeven_keep_tail": {
+          "create_strata_agent_kwargs": {
+            "enable_epoch_folding": true,
+            "fold_cache_hit_weight": 0.01,
+            "fold_write_weight": 0.125,
+            "fold_account_for_tail_shift": true,
+            "keep_tail_on_auto_fold": true,
+            "min_tier2_tokens_for_auto_fold": 3200,
+            "min_turns_between_folds": 4,
+            "fold_expected_remaining_turns": 6
+          },
+          "selection_rationale": "Shift-aware rho=12.5 candidate preserving active tail: 6/6 sem, best P1 CPC ($0.001849, -82.5% [-86.52, -61.72], 15.19s [-56.5%]), fastest M1 (18.94s [-19.1%], CPC $0.002693).",
+          "screening_metrics": {
+            "M1": {
+              "n": 3,
+              "semantic_pass_count": 3,
+              "strict_pass_count": 3,
+              "cost_per_correct_usd": 0.002693,
+              "wall_median_s": 18.936,
+              "wall_iqr_s": 2.202,
+              "folds_mean": 1.0,
+              "folds_min": 1,
+              "folds_max": 1,
+              "cost_4way_shares": {
+                "cache_write": 0.6569,
+                "cache_read": 0.0988,
+                "uncached_input": 0.0009,
+                "output": 0.2435
+              }
+            },
+            "P1": {
+              "n": 3,
+              "semantic_pass_count": 3,
+              "strict_pass_count": 3,
+              "cost_per_correct_usd": 0.001849,
+              "wall_median_s": 15.187,
+              "wall_iqr_s": 1.33,
+              "folds_mean": 1.0,
+              "folds_min": 1,
+              "folds_max": 1,
+              "cost_4way_shares": {
+                "cache_write": 0.5623,
+                "cache_read": 0.0919,
+                "uncached_input": 0.001,
+                "output": 0.3448
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

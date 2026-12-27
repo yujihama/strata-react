@@ -1,0 +1,2795 @@
+{
+  "schema_version": "1.0",
+  "source_files_read_only": [
+    "live_v02_summary.json",
+    "live_v03_summary.json",
+    "live_v04_summary.json"
+  ],
+  "pricing_per_m": {
+    "gpt-6.1-terra": {
+      "input": 1.0,
+      "cache_write": 1.25,
+      "cache_read": 0.05,
+      "output": 5.0,
+      "write_to_read_ratio": 25.0,
+      "fold_cache_hit_weight": 0.05,
+      "fold_write_weight": 1.25
+    },
+    "gpt-6-luna": {
+      "input": 0.1,
+      "cache_write": 0.125,
+      "cache_read": 0.01,
+      "output": 0.5,
+      "write_to_read_ratio": 12.5,
+      "fold_cache_hit_weight": 0.01,
+      "fold_write_weight": 0.125
+    }
+  },
+  "aggregate_4way_cost_breakdown": {
+    "gpt-6.1-terra": {
+      "run_count": 32,
+      "cache_write_tokens": 266336,
+      "cache_read_tokens": 969767,
+      "uncached_input_tokens": 654,
+      "output_tokens": 26698,
+      "reported_cost_usd": 0.515551,
+      "cost_breakdown": {
+        "cache_write_usd": 0.33292,
+        "cache_read_usd": 0.04848835,
+        "uncached_input_usd": 0.000654,
+        "output_usd": 0.13349,
+        "total_usd": 0.51555235,
+        "cache_write_share": 0.645754,
+        "cache_read_share": 0.094051,
+        "uncached_input_share": 0.001269,
+        "output_share": 0.258926
+      }
+    },
+    "gpt-6-luna": {
+      "run_count": 25,
+      "cache_write_tokens": 393253,
+      "cache_read_tokens": 941505,
+      "uncached_input_tokens": 631,
+      "output_tokens": 18004,
+      "reported_cost_usd": 0.067637,
+      "cost_breakdown": {
+        "cache_write_usd": 0.049156625,
+        "cache_read_usd": 0.00941505,
+        "uncached_input_usd": 6.31e-05,
+        "output_usd": 0.009002,
+        "total_usd": 0.067636775,
+        "cache_write_share": 0.726774,
+        "cache_read_share": 0.1392,
+        "uncached_input_share": 0.000933,
+        "output_share": 0.133093
+      }
+    }
+  },
+  "p1_counterfactual_replays": {
+    "gpt-6.1-terra": {
+      "run_key": "P1|openai_direct|gpt-6.1-terra|P1_long_horizon_incident_marathon|strata_v04_marathon|t1",
+      "model_name": "gpt-6.1-terra",
+      "folds_performed": 3,
+      "call_count": 10,
+      "pinned_prefix_tokens": 1654,
+      "nonfold_incremental_deltas": [
+        191,
+        247,
+        484,
+        395,
+        655,
+        460
+      ],
+      "mean_nonfold_delta_tokens": 405.33,
+      "median_nonfold_delta_tokens": 427.5,
+      "observed_totals": {
+        "total_input_tokens": 26608,
+        "cache_read_tokens": 18677,
+        "cache_write_tokens": 7901,
+        "uncached_input_tokens": 30,
+        "output_tokens": 1544,
+        "reported_cost_usd": 0.01856,
+        "recomputed_cost_breakdown": {
+          "cache_write_usd": 0.00987625,
+          "cache_read_usd": 0.00093385,
+          "uncached_input_usd": 3e-05,
+          "output_usd": 0.00772,
+          "total_usd": 0.0185601,
+          "cache_write_share": 0.532123,
+          "cache_read_share": 0.050315,
+          "uncached_input_share": 0.001616,
+          "output_share": 0.415946
+        },
+        "cost_reconciliation_abs_err_usd": 1e-07
+      },
+      "fold_call_diagnostics": [
+        {
+          "call_index": 5,
+          "tier_tag": "root_epoch_1",
+          "prev_total_in": 2974,
+          "cur_total_in": 2482,
+          "net_tokens_dropped_incl_new_turn": 492,
+          "cache_read_after_fold": 1654,
+          "cache_write_after_fold": 825,
+          "estimated_excess_write_vs_mean_delta": 419.67,
+          "remaining_calls_incl_this": 5,
+          "estimated_h_star_wire": 20.472,
+          "hit_pinned_prefix_only": true
+        },
+        {
+          "call_index": 7,
+          "tier_tag": "root_epoch_2",
+          "prev_total_in": 3137,
+          "cur_total_in": 3072,
+          "net_tokens_dropped_incl_new_turn": 65,
+          "cache_read_after_fold": 1654,
+          "cache_write_after_fold": 1415,
+          "estimated_excess_write_vs_mean_delta": 1009.67,
+          "remaining_calls_incl_this": 3,
+          "estimated_h_star_wire": 372.8,
+          "hit_pinned_prefix_only": true
+        },
+        {
+          "call_index": 9,
+          "tier_tag": "root_epoch_3",
+          "prev_total_in": 3532,
+          "cur_total_in": 3232,
+          "net_tokens_dropped_incl_new_turn": 300,
+          "cache_read_after_fold": 1654,
+          "cache_write_after_fold": 1575,
+          "estimated_excess_write_vs_mean_delta": 1169.67,
+          "remaining_calls_incl_this": 1,
+          "estimated_h_star_wire": 93.573,
+          "hit_pinned_prefix_only": true
+        }
+      ],
+      "counterfactual_no_fold_replays": {
+        "zero_delta_on_fold_turns": {
+          "assumed_fold_turn_new_tokens": 0.0,
+          "no_fold_total_input_tokens": 29563,
+          "no_fold_cache_read_tokens": 25447,
+          "no_fold_cache_write_tokens": 4086,
+          "no_fold_uncached_input_tokens": 30,
+          "no_fold_cost_breakdown": {
+            "cache_write_usd": 0.0051075,
+            "cache_read_usd": 0.00127235,
+            "uncached_input_usd": 3e-05,
+            "output_usd": 0.00772,
+            "total_usd": 0.01412985,
+            "cache_write_share": 0.361469,
+            "cache_read_share": 0.090047,
+            "uncached_input_share": 0.002123,
+            "output_share": 0.546361
+          },
+          "observed_fold_minus_no_fold_usd": 0.00443025,
+          "observed_fold_minus_no_fold_pct": 31.35,
+          "observed_fold_minus_no_fold_cw_tokens": 3815,
+          "observed_fold_minus_no_fold_cr_tokens": -6770,
+          "per_call_replay": [
+            {
+              "idx": 0,
+              "total_in": 1657,
+              "cache_read": 0,
+              "cache_write": 1654,
+              "uncached_in": 3
+            },
+            {
+              "idx": 1,
+              "total_in": 1848.0,
+              "cache_read": 1654,
+              "cache_write": 191.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 2,
+              "total_in": 2095.0,
+              "cache_read": 1845.0,
+              "cache_write": 247.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 3,
+              "total_in": 2579.0,
+              "cache_read": 2092.0,
+              "cache_write": 484.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 4,
+              "total_in": 2974.0,
+              "cache_read": 2576.0,
+              "cache_write": 395.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 5,
+              "total_in": 2974.0,
+              "cache_read": 2971.0,
+              "cache_write": 0.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 6,
+              "total_in": 3629.0,
+              "cache_read": 2971.0,
+              "cache_write": 655.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 7,
+              "total_in": 3629.0,
+              "cache_read": 3626.0,
+              "cache_write": 0.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 8,
+              "total_in": 4089.0,
+              "cache_read": 3626.0,
+              "cache_write": 460.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 9,
+              "total_in": 4089.0,
+              "cache_read": 4086.0,
+              "cache_write": 0.0,
+              "uncached_in": 3
+            }
+          ]
+        },
+        "median_nonfold_delta": {
+          "assumed_fold_turn_new_tokens": 427.5,
+          "no_fold_total_input_tokens": 33410,
+          "no_fold_cache_read_tokens": 28012,
+          "no_fold_cache_write_tokens": 5368,
+          "no_fold_uncached_input_tokens": 30,
+          "no_fold_cost_breakdown": {
+            "cache_write_usd": 0.00671,
+            "cache_read_usd": 0.0014006,
+            "uncached_input_usd": 3e-05,
+            "output_usd": 0.00772,
+            "total_usd": 0.0158606,
+            "cache_write_share": 0.423061,
+            "cache_read_share": 0.088307,
+            "uncached_input_share": 0.001891,
+            "output_share": 0.486741
+          },
+          "observed_fold_minus_no_fold_usd": 0.0026995,
+          "observed_fold_minus_no_fold_pct": 17.02,
+          "observed_fold_minus_no_fold_cw_tokens": 2533,
+          "observed_fold_minus_no_fold_cr_tokens": -9335,
+          "per_call_replay": [
+            {
+              "idx": 0,
+              "total_in": 1657,
+              "cache_read": 0,
+              "cache_write": 1654,
+              "uncached_in": 3
+            },
+            {
+              "idx": 1,
+              "total_in": 1848.0,
+              "cache_read": 1654,
+              "cache_write": 191.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 2,
+              "total_in": 2095.0,
+              "cache_read": 1845.0,
+              "cache_write": 247.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 3,
+              "total_in": 2579.0,
+              "cache_read": 2092.0,
+              "cache_write": 484.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 4,
+              "total_in": 2974.0,
+              "cache_read": 2576.0,
+              "cache_write": 395.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 5,
+              "total_in": 3401.5,
+              "cache_read": 2971.0,
+              "cache_write": 427.5,
+              "uncached_in": 3
+            },
+            {
+              "idx": 6,
+              "total_in": 4056.5,
+              "cache_read": 3398.5,
+              "cache_write": 655.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 7,
+              "total_in": 4484.0,
+              "cache_read": 4053.5,
+              "cache_write": 427.5,
+              "uncached_in": 3
+            },
+            {
+              "idx": 8,
+              "total_in": 4944.0,
+              "cache_read": 4481.0,
+              "cache_write": 460.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 9,
+              "total_in": 5371.5,
+              "cache_read": 4941.0,
+              "cache_write": 427.5,
+              "uncached_in": 3
+            }
+          ]
+        },
+        "mean_nonfold_delta": {
+          "assumed_fold_turn_new_tokens": 405.33,
+          "no_fold_total_input_tokens": 33211,
+          "no_fold_cache_read_tokens": 27879,
+          "no_fold_cache_write_tokens": 5302,
+          "no_fold_uncached_input_tokens": 30,
+          "no_fold_cost_breakdown": {
+            "cache_write_usd": 0.0066275,
+            "cache_read_usd": 0.00139395,
+            "uncached_input_usd": 3e-05,
+            "output_usd": 0.00772,
+            "total_usd": 0.01577145,
+            "cache_write_share": 0.420221,
+            "cache_read_share": 0.088384,
+            "uncached_input_share": 0.001902,
+            "output_share": 0.489492
+          },
+          "observed_fold_minus_no_fold_usd": 0.00278865,
+          "observed_fold_minus_no_fold_pct": 17.68,
+          "observed_fold_minus_no_fold_cw_tokens": 2599,
+          "observed_fold_minus_no_fold_cr_tokens": -9202,
+          "per_call_replay": [
+            {
+              "idx": 0,
+              "total_in": 1657,
+              "cache_read": 0,
+              "cache_write": 1654,
+              "uncached_in": 3
+            },
+            {
+              "idx": 1,
+              "total_in": 1848.0,
+              "cache_read": 1654,
+              "cache_write": 191.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 2,
+              "total_in": 2095.0,
+              "cache_read": 1845.0,
+              "cache_write": 247.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 3,
+              "total_in": 2579.0,
+              "cache_read": 2092.0,
+              "cache_write": 484.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 4,
+              "total_in": 2974.0,
+              "cache_read": 2576.0,
+              "cache_write": 395.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 5,
+              "total_in": 3379.33,
+              "cache_read": 2971.0,
+              "cache_write": 405.33,
+              "uncached_in": 3
+            },
+            {
+              "idx": 6,
+              "total_in": 4034.33,
+              "cache_read": 3376.33,
+              "cache_write": 655.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 7,
+              "total_in": 4439.67,
+              "cache_read": 4031.33,
+              "cache_write": 405.33,
+              "uncached_in": 3
+            },
+            {
+              "idx": 8,
+              "total_in": 4899.67,
+              "cache_read": 4436.67,
+              "cache_write": 460.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 9,
+              "total_in": 5305.0,
+              "cache_read": 4896.67,
+              "cache_write": 405.33,
+              "uncached_in": 3
+            }
+          ]
+        }
+      }
+    },
+    "gpt-6-luna": {
+      "run_key": "P1|openai_direct|gpt-6-luna|P1_long_horizon_incident_marathon|strata_v04_marathon|t1",
+      "model_name": "gpt-6-luna",
+      "folds_performed": 3,
+      "call_count": 7,
+      "pinned_prefix_tokens": 1654,
+      "nonfold_incremental_deltas": [
+        1771,
+        764,
+        1098
+      ],
+      "mean_nonfold_delta_tokens": 1211.0,
+      "median_nonfold_delta_tokens": 1098.0,
+      "observed_totals": {
+        "total_input_tokens": 22253,
+        "cache_read_tokens": 12981,
+        "cache_write_tokens": 9251,
+        "uncached_input_tokens": 21,
+        "output_tokens": 1398,
+        "reported_cost_usd": 0.001987,
+        "recomputed_cost_breakdown": {
+          "cache_write_usd": 0.001156375,
+          "cache_read_usd": 0.00012981,
+          "uncached_input_usd": 2.1e-06,
+          "output_usd": 0.000699,
+          "total_usd": 0.001987285,
+          "cache_write_share": 0.581887,
+          "cache_read_share": 0.06532,
+          "uncached_input_share": 0.001057,
+          "output_share": 0.351736
+        },
+        "cost_reconciliation_abs_err_usd": 2.85e-07
+      },
+      "fold_call_diagnostics": [
+        {
+          "call_index": 3,
+          "tier_tag": "root_epoch_1",
+          "prev_total_in": 4192,
+          "cur_total_in": 2943,
+          "net_tokens_dropped_incl_new_turn": 1249,
+          "cache_read_after_fold": 1654,
+          "cache_write_after_fold": 1286,
+          "estimated_excess_write_vs_mean_delta": 75.0,
+          "remaining_calls_incl_this": 4,
+          "estimated_h_star_wire": 0.691,
+          "hit_pinned_prefix_only": true
+        },
+        {
+          "call_index": 5,
+          "tier_tag": "root_epoch_2",
+          "prev_total_in": 4041,
+          "cur_total_in": 3368,
+          "net_tokens_dropped_incl_new_turn": 673,
+          "cache_read_after_fold": 1654,
+          "cache_write_after_fold": 1711,
+          "estimated_excess_write_vs_mean_delta": 500.0,
+          "remaining_calls_incl_this": 2,
+          "estimated_h_star_wire": 8.544,
+          "hit_pinned_prefix_only": true
+        },
+        {
+          "call_index": 6,
+          "tier_tag": "root_epoch_3",
+          "prev_total_in": 3368,
+          "cur_total_in": 2624,
+          "net_tokens_dropped_incl_new_turn": 744,
+          "cache_read_after_fold": 1654,
+          "cache_write_after_fold": 967,
+          "estimated_excess_write_vs_mean_delta": -244.0,
+          "remaining_calls_incl_this": 1,
+          "estimated_h_star_wire": 0.85,
+          "hit_pinned_prefix_only": true
+        }
+      ],
+      "counterfactual_no_fold_replays": {
+        "zero_delta_on_fold_turns": {
+          "assumed_fold_turn_new_tokens": 0.0,
+          "no_fold_total_input_tokens": 29339,
+          "no_fold_cache_read_tokens": 24031,
+          "no_fold_cache_write_tokens": 5287,
+          "no_fold_uncached_input_tokens": 21,
+          "no_fold_cost_breakdown": {
+            "cache_write_usd": 0.000660875,
+            "cache_read_usd": 0.00024031,
+            "uncached_input_usd": 2.1e-06,
+            "output_usd": 0.000699,
+            "total_usd": 0.001602285,
+            "cache_write_share": 0.412458,
+            "cache_read_share": 0.14998,
+            "uncached_input_share": 0.001311,
+            "output_share": 0.436252
+          },
+          "observed_fold_minus_no_fold_usd": 0.000385,
+          "observed_fold_minus_no_fold_pct": 24.03,
+          "observed_fold_minus_no_fold_cw_tokens": 3964,
+          "observed_fold_minus_no_fold_cr_tokens": -11050,
+          "per_call_replay": [
+            {
+              "idx": 0,
+              "total_in": 1657,
+              "cache_read": 0,
+              "cache_write": 1654,
+              "uncached_in": 3
+            },
+            {
+              "idx": 1,
+              "total_in": 3428.0,
+              "cache_read": 1654,
+              "cache_write": 1771.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 2,
+              "total_in": 4192.0,
+              "cache_read": 3425.0,
+              "cache_write": 764.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 3,
+              "total_in": 4192.0,
+              "cache_read": 4189.0,
+              "cache_write": 0.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 4,
+              "total_in": 5290.0,
+              "cache_read": 4189.0,
+              "cache_write": 1098.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 5,
+              "total_in": 5290.0,
+              "cache_read": 5287.0,
+              "cache_write": 0.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 6,
+              "total_in": 5290.0,
+              "cache_read": 5287.0,
+              "cache_write": 0.0,
+              "uncached_in": 3
+            }
+          ]
+        },
+        "median_nonfold_delta": {
+          "assumed_fold_turn_new_tokens": 1098.0,
+          "no_fold_total_input_tokens": 37025,
+          "no_fold_cache_read_tokens": 28423,
+          "no_fold_cache_write_tokens": 8581,
+          "no_fold_uncached_input_tokens": 21,
+          "no_fold_cost_breakdown": {
+            "cache_write_usd": 0.001072625,
+            "cache_read_usd": 0.00028423,
+            "uncached_input_usd": 2.1e-06,
+            "output_usd": 0.000699,
+            "total_usd": 0.002057955,
+            "cache_write_share": 0.521209,
+            "cache_read_share": 0.138113,
+            "uncached_input_share": 0.00102,
+            "output_share": 0.339658
+          },
+          "observed_fold_minus_no_fold_usd": -7.067e-05,
+          "observed_fold_minus_no_fold_pct": -3.43,
+          "observed_fold_minus_no_fold_cw_tokens": 670,
+          "observed_fold_minus_no_fold_cr_tokens": -15442,
+          "per_call_replay": [
+            {
+              "idx": 0,
+              "total_in": 1657,
+              "cache_read": 0,
+              "cache_write": 1654,
+              "uncached_in": 3
+            },
+            {
+              "idx": 1,
+              "total_in": 3428.0,
+              "cache_read": 1654,
+              "cache_write": 1771.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 2,
+              "total_in": 4192.0,
+              "cache_read": 3425.0,
+              "cache_write": 764.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 3,
+              "total_in": 5290.0,
+              "cache_read": 4189.0,
+              "cache_write": 1098.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 4,
+              "total_in": 6388.0,
+              "cache_read": 5287.0,
+              "cache_write": 1098.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 5,
+              "total_in": 7486.0,
+              "cache_read": 6385.0,
+              "cache_write": 1098.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 6,
+              "total_in": 8584.0,
+              "cache_read": 7483.0,
+              "cache_write": 1098.0,
+              "uncached_in": 3
+            }
+          ]
+        },
+        "mean_nonfold_delta": {
+          "assumed_fold_turn_new_tokens": 1211.0,
+          "no_fold_total_input_tokens": 37816,
+          "no_fold_cache_read_tokens": 28875,
+          "no_fold_cache_write_tokens": 8920,
+          "no_fold_uncached_input_tokens": 21,
+          "no_fold_cost_breakdown": {
+            "cache_write_usd": 0.001115,
+            "cache_read_usd": 0.00028875,
+            "uncached_input_usd": 2.1e-06,
+            "output_usd": 0.000699,
+            "total_usd": 0.00210485,
+            "cache_write_share": 0.529729,
+            "cache_read_share": 0.137183,
+            "uncached_input_share": 0.000998,
+            "output_share": 0.33209
+          },
+          "observed_fold_minus_no_fold_usd": -0.000117565,
+          "observed_fold_minus_no_fold_pct": -5.59,
+          "observed_fold_minus_no_fold_cw_tokens": 331,
+          "observed_fold_minus_no_fold_cr_tokens": -15894,
+          "per_call_replay": [
+            {
+              "idx": 0,
+              "total_in": 1657,
+              "cache_read": 0,
+              "cache_write": 1654,
+              "uncached_in": 3
+            },
+            {
+              "idx": 1,
+              "total_in": 3428.0,
+              "cache_read": 1654,
+              "cache_write": 1771.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 2,
+              "total_in": 4192.0,
+              "cache_read": 3425.0,
+              "cache_write": 764.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 3,
+              "total_in": 5403.0,
+              "cache_read": 4189.0,
+              "cache_write": 1211.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 4,
+              "total_in": 6501.0,
+              "cache_read": 5400.0,
+              "cache_write": 1098.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 5,
+              "total_in": 7712.0,
+              "cache_read": 6498.0,
+              "cache_write": 1211.0,
+              "uncached_in": 3
+            },
+            {
+              "idx": 6,
+              "total_in": 8923.0,
+              "cache_read": 7709.0,
+              "cache_write": 1211.0,
+              "uncached_in": 3
+            }
+          ]
+        }
+      }
+    }
+  },
+  "wire_breakeven_tables": {
+    "gpt-6.1-terra": {
+      "idealized_zero_shift_alpha_0_2": {
+        "S": 55.0,
+        "R_shift": 0.0,
+        "E_prior": 0.0,
+        "H_ideal_alpha_0_2": 6.0,
+        "rows": [
+          {
+            "remaining_calls_H": 3,
+            "breakeven_dropped_tokens_W_star": 495.0,
+            "net_savings_at_2500_drop_usd": 0.0003008,
+            "h_star_at_sample_drop": 0.54
+          },
+          {
+            "remaining_calls_H": 4,
+            "breakeven_dropped_tokens_W_star": 385.0,
+            "net_savings_at_2500_drop_usd": 0.000423,
+            "h_star_at_sample_drop": 0.54
+          },
+          {
+            "remaining_calls_H": 6,
+            "breakeven_dropped_tokens_W_star": 275.0,
+            "net_savings_at_2500_drop_usd": 0.0006675,
+            "h_star_at_sample_drop": 0.54
+          },
+          {
+            "remaining_calls_H": 8,
+            "breakeven_dropped_tokens_W_star": 220.0,
+            "net_savings_at_2500_drop_usd": 0.000912,
+            "h_star_at_sample_drop": 0.54
+          },
+          {
+            "remaining_calls_H": 10,
+            "breakeven_dropped_tokens_W_star": 187.0,
+            "net_savings_at_2500_drop_usd": 0.0011565,
+            "h_star_at_sample_drop": 0.54
+          },
+          {
+            "remaining_calls_H": 12,
+            "breakeven_dropped_tokens_W_star": 165.0,
+            "net_savings_at_2500_drop_usd": 0.001401,
+            "h_star_at_sample_drop": 0.54
+          }
+        ]
+      },
+      "keep_tail_false_fold1": {
+        "S": 55.0,
+        "R_shift": 150.0,
+        "E_prior": 0.0,
+        "rows": [
+          {
+            "remaining_calls_H": 3,
+            "breakeven_dropped_tokens_W_star": 1695.0,
+            "net_savings_at_2500_drop_usd": 0.0001207,
+            "h_star_at_sample_drop": 2.01
+          },
+          {
+            "remaining_calls_H": 4,
+            "breakeven_dropped_tokens_W_star": 1285.0,
+            "net_savings_at_2500_drop_usd": 0.000243,
+            "h_star_at_sample_drop": 2.01
+          },
+          {
+            "remaining_calls_H": 6,
+            "breakeven_dropped_tokens_W_star": 875.0,
+            "net_savings_at_2500_drop_usd": 0.0004875,
+            "h_star_at_sample_drop": 2.01
+          },
+          {
+            "remaining_calls_H": 8,
+            "breakeven_dropped_tokens_W_star": 670.0,
+            "net_savings_at_2500_drop_usd": 0.000732,
+            "h_star_at_sample_drop": 2.01
+          },
+          {
+            "remaining_calls_H": 10,
+            "breakeven_dropped_tokens_W_star": 547.0,
+            "net_savings_at_2500_drop_usd": 0.0009765,
+            "h_star_at_sample_drop": 2.01
+          },
+          {
+            "remaining_calls_H": 12,
+            "breakeven_dropped_tokens_W_star": 465.0,
+            "net_savings_at_2500_drop_usd": 0.001221,
+            "h_star_at_sample_drop": 2.01
+          }
+        ]
+      },
+      "keep_tail_false_fold3": {
+        "S": 55.0,
+        "R_shift": 150.0,
+        "E_prior": 110.0,
+        "rows": [
+          {
+            "remaining_calls_H": 3,
+            "breakeven_dropped_tokens_W_star": 2575.0,
+            "net_savings_at_2500_drop_usd": -1.13e-05,
+            "h_star_at_sample_drop": 2.48
+          },
+          {
+            "remaining_calls_H": 4,
+            "breakeven_dropped_tokens_W_star": 1945.0,
+            "net_savings_at_2500_drop_usd": 0.000111,
+            "h_star_at_sample_drop": 3.09
+          },
+          {
+            "remaining_calls_H": 6,
+            "breakeven_dropped_tokens_W_star": 1315.0,
+            "net_savings_at_2500_drop_usd": 0.0003555,
+            "h_star_at_sample_drop": 3.09
+          },
+          {
+            "remaining_calls_H": 8,
+            "breakeven_dropped_tokens_W_star": 1000.0,
+            "net_savings_at_2500_drop_usd": 0.0006,
+            "h_star_at_sample_drop": 3.09
+          },
+          {
+            "remaining_calls_H": 10,
+            "breakeven_dropped_tokens_W_star": 811.0,
+            "net_savings_at_2500_drop_usd": 0.0008445,
+            "h_star_at_sample_drop": 3.09
+          },
+          {
+            "remaining_calls_H": 12,
+            "breakeven_dropped_tokens_W_star": 685.0,
+            "net_savings_at_2500_drop_usd": 0.001089,
+            "h_star_at_sample_drop": 3.09
+          }
+        ]
+      },
+      "keep_tail_true_fold1": {
+        "S": 55.0,
+        "R_shift": 800.0,
+        "E_prior": 0.0,
+        "rows": [
+          {
+            "remaining_calls_H": 3,
+            "breakeven_dropped_tokens_W_star": 6895.0,
+            "net_savings_at_2500_drop_usd": -0.0006593,
+            "h_star_at_sample_drop": 2.79
+          },
+          {
+            "remaining_calls_H": 4,
+            "breakeven_dropped_tokens_W_star": 5185.0,
+            "net_savings_at_2500_drop_usd": -0.000537,
+            "h_star_at_sample_drop": 3.64
+          },
+          {
+            "remaining_calls_H": 6,
+            "breakeven_dropped_tokens_W_star": 3475.0,
+            "net_savings_at_2500_drop_usd": -0.0002925,
+            "h_star_at_sample_drop": 5.2
+          },
+          {
+            "remaining_calls_H": 8,
+            "breakeven_dropped_tokens_W_star": 2620.0,
+            "net_savings_at_2500_drop_usd": -4.8e-05,
+            "h_star_at_sample_drop": 6.74
+          },
+          {
+            "remaining_calls_H": 10,
+            "breakeven_dropped_tokens_W_star": 2107.0,
+            "net_savings_at_2500_drop_usd": 0.0001965,
+            "h_star_at_sample_drop": 8.06
+          },
+          {
+            "remaining_calls_H": 12,
+            "breakeven_dropped_tokens_W_star": 1765.0,
+            "net_savings_at_2500_drop_usd": 0.000441,
+            "h_star_at_sample_drop": 8.39
+          }
+        ]
+      },
+      "keep_tail_true_fold3": {
+        "S": 55.0,
+        "R_shift": 800.0,
+        "E_prior": 110.0,
+        "rows": [
+          {
+            "remaining_calls_H": 3,
+            "breakeven_dropped_tokens_W_star": 7775.0,
+            "net_savings_at_2500_drop_usd": -0.0007912,
+            "h_star_at_sample_drop": 2.81
+          },
+          {
+            "remaining_calls_H": 4,
+            "breakeven_dropped_tokens_W_star": 5845.0,
+            "net_savings_at_2500_drop_usd": -0.000669,
+            "h_star_at_sample_drop": 3.71
+          },
+          {
+            "remaining_calls_H": 6,
+            "breakeven_dropped_tokens_W_star": 3915.0,
+            "net_savings_at_2500_drop_usd": -0.0004245,
+            "h_star_at_sample_drop": 5.33
+          },
+          {
+            "remaining_calls_H": 8,
+            "breakeven_dropped_tokens_W_star": 2950.0,
+            "net_savings_at_2500_drop_usd": -0.00018,
+            "h_star_at_sample_drop": 6.92
+          },
+          {
+            "remaining_calls_H": 10,
+            "breakeven_dropped_tokens_W_star": 2371.0,
+            "net_savings_at_2500_drop_usd": 6.45e-05,
+            "h_star_at_sample_drop": 8.14
+          },
+          {
+            "remaining_calls_H": 12,
+            "breakeven_dropped_tokens_W_star": 1985.0,
+            "net_savings_at_2500_drop_usd": 0.000309,
+            "h_star_at_sample_drop": 9.47
+          }
+        ]
+      }
+    },
+    "gpt-6-luna": {
+      "idealized_zero_shift_alpha_0_2": {
+        "S": 55.0,
+        "R_shift": 0.0,
+        "E_prior": 0.0,
+        "H_ideal_alpha_0_2": 2.875,
+        "rows": [
+          {
+            "remaining_calls_H": 3,
+            "breakeven_dropped_tokens_W_star": 265.83,
+            "net_savings_at_2500_drop_usd": 6.7e-05,
+            "h_star_at_sample_drop": 0.26
+          },
+          {
+            "remaining_calls_H": 4,
+            "breakeven_dropped_tokens_W_star": 213.12,
+            "net_savings_at_2500_drop_usd": 9.15e-05,
+            "h_star_at_sample_drop": 0.26
+          },
+          {
+            "remaining_calls_H": 6,
+            "breakeven_dropped_tokens_W_star": 160.42,
+            "net_savings_at_2500_drop_usd": 0.0001404,
+            "h_star_at_sample_drop": 0.26
+          },
+          {
+            "remaining_calls_H": 8,
+            "breakeven_dropped_tokens_W_star": 134.06,
+            "net_savings_at_2500_drop_usd": 0.0001893,
+            "h_star_at_sample_drop": 0.26
+          },
+          {
+            "remaining_calls_H": 10,
+            "breakeven_dropped_tokens_W_star": 118.25,
+            "net_savings_at_2500_drop_usd": 0.0002382,
+            "h_star_at_sample_drop": 0.26
+          },
+          {
+            "remaining_calls_H": 12,
+            "breakeven_dropped_tokens_W_star": 107.71,
+            "net_savings_at_2500_drop_usd": 0.0002871,
+            "h_star_at_sample_drop": 0.26
+          }
+        ]
+      },
+      "keep_tail_false_fold1": {
+        "S": 55.0,
+        "R_shift": 150.0,
+        "E_prior": 0.0,
+        "rows": [
+          {
+            "remaining_calls_H": 3,
+            "breakeven_dropped_tokens_W_star": 840.83,
+            "net_savings_at_2500_drop_usd": 4.98e-05,
+            "h_star_at_sample_drop": 0.96
+          },
+          {
+            "remaining_calls_H": 4,
+            "breakeven_dropped_tokens_W_star": 644.38,
+            "net_savings_at_2500_drop_usd": 7.42e-05,
+            "h_star_at_sample_drop": 0.96
+          },
+          {
+            "remaining_calls_H": 6,
+            "breakeven_dropped_tokens_W_star": 447.92,
+            "net_savings_at_2500_drop_usd": 0.0001231,
+            "h_star_at_sample_drop": 0.96
+          },
+          {
+            "remaining_calls_H": 8,
+            "breakeven_dropped_tokens_W_star": 349.69,
+            "net_savings_at_2500_drop_usd": 0.000172,
+            "h_star_at_sample_drop": 0.96
+          },
+          {
+            "remaining_calls_H": 10,
+            "breakeven_dropped_tokens_W_star": 290.75,
+            "net_savings_at_2500_drop_usd": 0.0002209,
+            "h_star_at_sample_drop": 0.96
+          },
+          {
+            "remaining_calls_H": 12,
+            "breakeven_dropped_tokens_W_star": 251.46,
+            "net_savings_at_2500_drop_usd": 0.0002698,
+            "h_star_at_sample_drop": 0.96
+          }
+        ]
+      },
+      "keep_tail_false_fold3": {
+        "S": 55.0,
+        "R_shift": 150.0,
+        "E_prior": 110.0,
+        "rows": [
+          {
+            "remaining_calls_H": 3,
+            "breakeven_dropped_tokens_W_star": 1262.5,
+            "net_savings_at_2500_drop_usd": 3.71e-05,
+            "h_star_at_sample_drop": 1.48
+          },
+          {
+            "remaining_calls_H": 4,
+            "breakeven_dropped_tokens_W_star": 960.62,
+            "net_savings_at_2500_drop_usd": 6.16e-05,
+            "h_star_at_sample_drop": 1.48
+          },
+          {
+            "remaining_calls_H": 6,
+            "breakeven_dropped_tokens_W_star": 658.75,
+            "net_savings_at_2500_drop_usd": 0.0001105,
+            "h_star_at_sample_drop": 1.48
+          },
+          {
+            "remaining_calls_H": 8,
+            "breakeven_dropped_tokens_W_star": 507.81,
+            "net_savings_at_2500_drop_usd": 0.0001594,
+            "h_star_at_sample_drop": 1.48
+          },
+          {
+            "remaining_calls_H": 10,
+            "breakeven_dropped_tokens_W_star": 417.25,
+            "net_savings_at_2500_drop_usd": 0.0002083,
+            "h_star_at_sample_drop": 1.48
+          },
+          {
+            "remaining_calls_H": 12,
+            "breakeven_dropped_tokens_W_star": 356.88,
+            "net_savings_at_2500_drop_usd": 0.0002572,
+            "h_star_at_sample_drop": 1.48
+          }
+        ]
+      },
+      "keep_tail_true_fold1": {
+        "S": 55.0,
+        "R_shift": 800.0,
+        "E_prior": 0.0,
+        "rows": [
+          {
+            "remaining_calls_H": 3,
+            "breakeven_dropped_tokens_W_star": 3332.5,
+            "net_savings_at_2500_drop_usd": -2.5e-05,
+            "h_star_at_sample_drop": 2.63
+          },
+          {
+            "remaining_calls_H": 4,
+            "breakeven_dropped_tokens_W_star": 2513.12,
+            "net_savings_at_2500_drop_usd": -5e-07,
+            "h_star_at_sample_drop": 3.34
+          },
+          {
+            "remaining_calls_H": 6,
+            "breakeven_dropped_tokens_W_star": 1693.75,
+            "net_savings_at_2500_drop_usd": 4.84e-05,
+            "h_star_at_sample_drop": 4.02
+          },
+          {
+            "remaining_calls_H": 8,
+            "breakeven_dropped_tokens_W_star": 1284.06,
+            "net_savings_at_2500_drop_usd": 9.73e-05,
+            "h_star_at_sample_drop": 4.02
+          },
+          {
+            "remaining_calls_H": 10,
+            "breakeven_dropped_tokens_W_star": 1038.25,
+            "net_savings_at_2500_drop_usd": 0.0001462,
+            "h_star_at_sample_drop": 4.02
+          },
+          {
+            "remaining_calls_H": 12,
+            "breakeven_dropped_tokens_W_star": 874.38,
+            "net_savings_at_2500_drop_usd": 0.0001951,
+            "h_star_at_sample_drop": 4.02
+          }
+        ]
+      },
+      "keep_tail_true_fold3": {
+        "S": 55.0,
+        "R_shift": 800.0,
+        "E_prior": 110.0,
+        "rows": [
+          {
+            "remaining_calls_H": 3,
+            "breakeven_dropped_tokens_W_star": 3754.17,
+            "net_savings_at_2500_drop_usd": -3.76e-05,
+            "h_star_at_sample_drop": 2.61
+          },
+          {
+            "remaining_calls_H": 4,
+            "breakeven_dropped_tokens_W_star": 2829.38,
+            "net_savings_at_2500_drop_usd": -1.32e-05,
+            "h_star_at_sample_drop": 3.42
+          },
+          {
+            "remaining_calls_H": 6,
+            "breakeven_dropped_tokens_W_star": 1904.58,
+            "net_savings_at_2500_drop_usd": 3.57e-05,
+            "h_star_at_sample_drop": 4.54
+          },
+          {
+            "remaining_calls_H": 8,
+            "breakeven_dropped_tokens_W_star": 1442.19,
+            "net_savings_at_2500_drop_usd": 8.46e-05,
+            "h_star_at_sample_drop": 4.54
+          },
+          {
+            "remaining_calls_H": 10,
+            "breakeven_dropped_tokens_W_star": 1164.75,
+            "net_savings_at_2500_drop_usd": 0.0001335,
+            "h_star_at_sample_drop": 4.54
+          },
+          {
+            "remaining_calls_H": 12,
+            "breakeven_dropped_tokens_W_star": 979.79,
+            "net_savings_at_2500_drop_usd": 0.0001824,
+            "h_star_at_sample_drop": 4.54
+          }
+        ]
+      }
+    }
+  },
+  "candidate_fold_configs_step_b2": {
+    "gpt-6.1-terra": {
+      "pricing_ratio_rho": 25.0,
+      "idealized_H_star_alpha_0_2": 6.0,
+      "candidates": {
+        "no_fold": {
+          "enable_epoch_folding": false,
+          "rationale": "Exact zero-shift/zero-rewrite baseline; never pays 25x re-write penalty on short/medium runs."
+        },
+        "v04_default": {
+          "enable_epoch_folding": true,
+          "fold_cache_hit_weight": 0.1,
+          "fold_write_weight": 1.25,
+          "fold_account_for_tail_shift": false,
+          "keep_tail_on_auto_fold": true,
+          "min_tier2_tokens_for_auto_fold": 4500,
+          "min_turns_between_folds": 4,
+          "fold_expected_remaining_turns": 6,
+          "rationale": "Unmodified v0.4 baseline (assumes rho=12.5, ignores R_shift and E_prior)."
+        },
+        "terra_shift_aware_no_tail": {
+          "enable_epoch_folding": true,
+          "fold_cache_hit_weight": 0.05,
+          "fold_write_weight": 1.25,
+          "fold_account_for_tail_shift": true,
+          "keep_tail_on_auto_fold": false,
+          "min_tier2_tokens_for_auto_fold": 2400,
+          "min_turns_between_folds": 3,
+          "fold_expected_remaining_turns": 6,
+          "rationale": "Minimal-shift regime (R_shift~inflight AI only). At H=6, S=55, R_shift=150: W*_drop=875 tok (fold #1), 1315 tok (fold #3)."
+        },
+        "terra_shift_aware_keep_tail": {
+          "enable_epoch_folding": true,
+          "fold_cache_hit_weight": 0.05,
+          "fold_write_weight": 1.25,
+          "fold_account_for_tail_shift": true,
+          "keep_tail_on_auto_fold": true,
+          "min_tier2_tokens_for_auto_fold": 4800,
+          "min_turns_between_folds": 4,
+          "fold_expected_remaining_turns": 6,
+          "rationale": "Preserves latest (AI, Tool) pair; exact gate enforces W_drop > 55 + (24/6)*(55+R_shift+E_prior) ~= 3475..3915 tok."
+        }
+      }
+    },
+    "gpt-6-luna": {
+      "pricing_ratio_rho": 12.5,
+      "idealized_H_star_alpha_0_2": 2.875,
+      "candidates": {
+        "no_fold": {
+          "enable_epoch_folding": false,
+          "rationale": "Exact zero-shift/zero-rewrite baseline."
+        },
+        "v04_default": {
+          "enable_epoch_folding": true,
+          "fold_cache_hit_weight": 0.1,
+          "fold_write_weight": 1.25,
+          "fold_account_for_tail_shift": false,
+          "keep_tail_on_auto_fold": true,
+          "min_tier2_tokens_for_auto_fold": 4500,
+          "min_turns_between_folds": 4,
+          "fold_expected_remaining_turns": 6,
+          "rationale": "Unmodified v0.4 baseline (rho=12.5 matches Luna, but ignores R_shift and E_prior)."
+        },
+        "luna_shift_aware_no_tail": {
+          "enable_epoch_folding": true,
+          "fold_cache_hit_weight": 0.01,
+          "fold_write_weight": 0.125,
+          "fold_account_for_tail_shift": true,
+          "keep_tail_on_auto_fold": false,
+          "min_tier2_tokens_for_auto_fold": 1800,
+          "min_turns_between_folds": 3,
+          "fold_expected_remaining_turns": 6,
+          "rationale": "Minimal-shift regime (R_shift~inflight AI only). At H=6, S=55, R_shift=150: W*_drop=448 tok (fold #1), 658 tok (fold #3)."
+        },
+        "luna_shift_aware_keep_tail": {
+          "enable_epoch_folding": true,
+          "fold_cache_hit_weight": 0.01,
+          "fold_write_weight": 0.125,
+          "fold_account_for_tail_shift": true,
+          "keep_tail_on_auto_fold": true,
+          "min_tier2_tokens_for_auto_fold": 3200,
+          "min_turns_between_folds": 4,
+          "fold_expected_remaining_turns": 6,
+          "rationale": "Preserves latest (AI, Tool) pair; exact gate enforces W_drop > 55 + (11.5/6)*(55+R_shift+E_prior) ~= 1694..1905 tok."
+        }
+      }
+    }
+  },
+  "per_run_4way_cost_breakdown": [
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6.1-terra|W1_repo_bug_hunt_12hop|deepagents_default",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W1_repo_bug_hunt_12hop",
+      "architecture": "deepagents_default",
+      "call_count": 7,
+      "folds_performed": 0,
+      "total_input_tokens": 22041,
+      "cache_write_tokens": 6948,
+      "cache_read_tokens": 15072,
+      "uncached_input_tokens": 21,
+      "output_tokens": 608,
+      "reported_cost_usd": 0.0125,
+      "cost_breakdown": {
+        "cache_write_usd": 0.008685,
+        "cache_read_usd": 0.0007536,
+        "uncached_input_usd": 2.1e-05,
+        "output_usd": 0.00304,
+        "total_usd": 0.0124996,
+        "cache_write_share": 0.694822,
+        "cache_read_share": 0.06029,
+        "uncached_input_share": 0.00168,
+        "output_share": 0.243208
+      },
+      "cost_reconciliation_abs_err_usd": 4e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6.1-terra|W1_repo_bug_hunt_12hop|strata_v02",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W1_repo_bug_hunt_12hop",
+      "architecture": "strata_v02",
+      "call_count": 4,
+      "folds_performed": 1,
+      "total_input_tokens": 12347,
+      "cache_write_tokens": 7593,
+      "cache_read_tokens": 4742,
+      "uncached_input_tokens": 12,
+      "output_tokens": 554,
+      "reported_cost_usd": 0.01251,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00949125,
+        "cache_read_usd": 0.0002371,
+        "uncached_input_usd": 1.2e-05,
+        "output_usd": 0.00277,
+        "total_usd": 0.01251035,
+        "cache_write_share": 0.758672,
+        "cache_read_share": 0.018952,
+        "uncached_input_share": 0.000959,
+        "output_share": 0.221417
+      },
+      "cost_reconciliation_abs_err_usd": 3.5e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6.1-terra|W2_log_triage_200kb|deepagents_default",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W2_log_triage_200kb",
+      "architecture": "deepagents_default",
+      "call_count": 6,
+      "folds_performed": 0,
+      "total_input_tokens": 48925,
+      "cache_write_tokens": 25530,
+      "cache_read_tokens": 23377,
+      "uncached_input_tokens": 18,
+      "output_tokens": 647,
+      "reported_cost_usd": 0.036334,
+      "cost_breakdown": {
+        "cache_write_usd": 0.0319125,
+        "cache_read_usd": 0.00116885,
+        "uncached_input_usd": 1.8e-05,
+        "output_usd": 0.003235,
+        "total_usd": 0.03633435,
+        "cache_write_share": 0.878301,
+        "cache_read_share": 0.032169,
+        "uncached_input_share": 0.000495,
+        "output_share": 0.089034
+      },
+      "cost_reconciliation_abs_err_usd": 3.5e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6.1-terra|W2_log_triage_200kb|strata_v02",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W2_log_triage_200kb",
+      "architecture": "strata_v02",
+      "call_count": 4,
+      "folds_performed": 0,
+      "total_input_tokens": 7476,
+      "cache_write_tokens": 2613,
+      "cache_read_tokens": 4851,
+      "uncached_input_tokens": 12,
+      "output_tokens": 420,
+      "reported_cost_usd": 0.005621,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00326625,
+        "cache_read_usd": 0.00024255,
+        "uncached_input_usd": 1.2e-05,
+        "output_usd": 0.0021,
+        "total_usd": 0.0056208,
+        "cache_write_share": 0.581101,
+        "cache_read_share": 0.043152,
+        "uncached_input_share": 0.002135,
+        "output_share": 0.373612
+      },
+      "cost_reconciliation_abs_err_usd": 2e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6.1-terra|W3_epistemic_surprise_drift|deepagents_default",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W3_epistemic_surprise_drift",
+      "architecture": "deepagents_default",
+      "call_count": 5,
+      "folds_performed": 0,
+      "total_input_tokens": 12707,
+      "cache_write_tokens": 2789,
+      "cache_read_tokens": 9903,
+      "uncached_input_tokens": 15,
+      "output_tokens": 307,
+      "reported_cost_usd": 0.005531,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00348625,
+        "cache_read_usd": 0.00049515,
+        "uncached_input_usd": 1.5e-05,
+        "output_usd": 0.001535,
+        "total_usd": 0.0055314,
+        "cache_write_share": 0.630265,
+        "cache_read_share": 0.089516,
+        "uncached_input_share": 0.002712,
+        "output_share": 0.277507
+      },
+      "cost_reconciliation_abs_err_usd": 4e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6.1-terra|W3_epistemic_surprise_drift|strata_v02",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W3_epistemic_surprise_drift",
+      "architecture": "strata_v02",
+      "call_count": 5,
+      "folds_performed": 0,
+      "total_input_tokens": 9069,
+      "cache_write_tokens": 2264,
+      "cache_read_tokens": 6790,
+      "uncached_input_tokens": 15,
+      "output_tokens": 408,
+      "reported_cost_usd": 0.005224,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00283,
+        "cache_read_usd": 0.0003395,
+        "uncached_input_usd": 1.5e-05,
+        "output_usd": 0.00204,
+        "total_usd": 0.0052245,
+        "cache_write_share": 0.541679,
+        "cache_read_share": 0.064982,
+        "uncached_input_share": 0.002871,
+        "output_share": 0.390468
+      },
+      "cost_reconciliation_abs_err_usd": 5e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6.1-terra|W4_enterprise_50_tools|deepagents_default",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W4_enterprise_50_tools",
+      "architecture": "deepagents_default",
+      "call_count": 2,
+      "folds_performed": 0,
+      "total_input_tokens": 16673,
+      "cache_write_tokens": 8522,
+      "cache_read_tokens": 8145,
+      "uncached_input_tokens": 6,
+      "output_tokens": 262,
+      "reported_cost_usd": 0.012376,
+      "cost_breakdown": {
+        "cache_write_usd": 0.0106525,
+        "cache_read_usd": 0.00040725,
+        "uncached_input_usd": 6e-06,
+        "output_usd": 0.00131,
+        "total_usd": 0.01237575,
+        "cache_write_share": 0.860756,
+        "cache_read_share": 0.032907,
+        "uncached_input_share": 0.000485,
+        "output_share": 0.105852
+      },
+      "cost_reconciliation_abs_err_usd": 2.5e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6.1-terra|W4_enterprise_50_tools|deepagents_tool_search_bind",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W4_enterprise_50_tools",
+      "architecture": "deepagents_tool_search_bind",
+      "call_count": 3,
+      "folds_performed": 0,
+      "total_input_tokens": 11196,
+      "cache_write_tokens": 6887,
+      "cache_read_tokens": 4300,
+      "uncached_input_tokens": 9,
+      "output_tokens": 434,
+      "reported_cost_usd": 0.011003,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00860875,
+        "cache_read_usd": 0.000215,
+        "uncached_input_usd": 9e-06,
+        "output_usd": 0.00217,
+        "total_usd": 0.01100275,
+        "cache_write_share": 0.782418,
+        "cache_read_share": 0.019541,
+        "uncached_input_share": 0.000818,
+        "output_share": 0.197223
+      },
+      "cost_reconciliation_abs_err_usd": 2.5e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6.1-terra|W4_enterprise_50_tools|strata_v02",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W4_enterprise_50_tools",
+      "architecture": "strata_v02",
+      "call_count": 2,
+      "folds_performed": 0,
+      "total_input_tokens": 6264,
+      "cache_write_tokens": 3415,
+      "cache_read_tokens": 2843,
+      "uncached_input_tokens": 6,
+      "output_tokens": 349,
+      "reported_cost_usd": 0.006162,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00426875,
+        "cache_read_usd": 0.00014215,
+        "uncached_input_usd": 6e-06,
+        "output_usd": 0.001745,
+        "total_usd": 0.0061619,
+        "cache_write_share": 0.692765,
+        "cache_read_share": 0.023069,
+        "uncached_input_share": 0.000974,
+        "output_share": 0.283192
+      },
+      "cost_reconciliation_abs_err_usd": 1e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6.1-terra|W5_live_parallel_incident_4subagents|deepagents_isolated",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W5_live_parallel_incident_4subagents",
+      "architecture": "deepagents_isolated",
+      "call_count": 13,
+      "folds_performed": 0,
+      "total_input_tokens": 50290,
+      "cache_write_tokens": 23481,
+      "cache_read_tokens": 26770,
+      "uncached_input_tokens": 39,
+      "output_tokens": 6007,
+      "reported_cost_usd": 0.060764,
+      "cost_breakdown": {
+        "cache_write_usd": 0.02935125,
+        "cache_read_usd": 0.0013385,
+        "uncached_input_usd": 3.9e-05,
+        "output_usd": 0.030035,
+        "total_usd": 0.06076375,
+        "cache_write_share": 0.483039,
+        "cache_read_share": 0.022028,
+        "uncached_input_share": 0.000642,
+        "output_share": 0.494291
+      },
+      "cost_reconciliation_abs_err_usd": 2.5e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6.1-terra|W5_live_parallel_incident_4subagents|deepagents_fork",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W5_live_parallel_incident_4subagents",
+      "architecture": "deepagents_fork",
+      "call_count": 13,
+      "folds_performed": 0,
+      "total_input_tokens": 71024,
+      "cache_write_tokens": 11346,
+      "cache_read_tokens": 59639,
+      "uncached_input_tokens": 39,
+      "output_tokens": 871,
+      "reported_cost_usd": 0.021558,
+      "cost_breakdown": {
+        "cache_write_usd": 0.0141825,
+        "cache_read_usd": 0.00298195,
+        "uncached_input_usd": 3.9e-05,
+        "output_usd": 0.004355,
+        "total_usd": 0.02155845,
+        "cache_write_share": 0.657863,
+        "cache_read_share": 0.138319,
+        "uncached_input_share": 0.001809,
+        "output_share": 0.202009
+      },
+      "cost_reconciliation_abs_err_usd": 4.5e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6.1-terra|W5_live_parallel_incident_4subagents|strata_v02",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W5_live_parallel_incident_4subagents",
+      "architecture": "strata_v02",
+      "call_count": 13,
+      "folds_performed": 0,
+      "total_input_tokens": 53728,
+      "cache_write_tokens": 9866,
+      "cache_read_tokens": 43823,
+      "uncached_input_tokens": 39,
+      "output_tokens": 1468,
+      "reported_cost_usd": 0.021903,
+      "cost_breakdown": {
+        "cache_write_usd": 0.0123325,
+        "cache_read_usd": 0.00219115,
+        "uncached_input_usd": 3.9e-05,
+        "output_usd": 0.00734,
+        "total_usd": 0.02190265,
+        "cache_write_share": 0.56306,
+        "cache_read_share": 0.10004,
+        "uncached_input_share": 0.001781,
+        "output_share": 0.335119
+      },
+      "cost_reconciliation_abs_err_usd": 3.5e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6-luna|W1_repo_bug_hunt_12hop|deepagents_default",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W1_repo_bug_hunt_12hop",
+      "architecture": "deepagents_default",
+      "call_count": 5,
+      "folds_performed": 0,
+      "total_input_tokens": 18240,
+      "cache_write_tokens": 4585,
+      "cache_read_tokens": 13640,
+      "uncached_input_tokens": 15,
+      "output_tokens": 375,
+      "reported_cost_usd": 0.000899,
+      "cost_breakdown": {
+        "cache_write_usd": 0.000573125,
+        "cache_read_usd": 0.0001364,
+        "uncached_input_usd": 1.5e-06,
+        "output_usd": 0.0001875,
+        "total_usd": 0.000898525,
+        "cache_write_share": 0.637851,
+        "cache_read_share": 0.151804,
+        "uncached_input_share": 0.001669,
+        "output_share": 0.208675
+      },
+      "cost_reconciliation_abs_err_usd": 4.75e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6-luna|W1_repo_bug_hunt_12hop|strata_v02",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W1_repo_bug_hunt_12hop",
+      "architecture": "strata_v02",
+      "call_count": 4,
+      "folds_performed": 0,
+      "total_input_tokens": 10408,
+      "cache_write_tokens": 4030,
+      "cache_read_tokens": 6366,
+      "uncached_input_tokens": 12,
+      "output_tokens": 592,
+      "reported_cost_usd": 0.000865,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00050375,
+        "cache_read_usd": 6.366e-05,
+        "uncached_input_usd": 1.2e-06,
+        "output_usd": 0.000296,
+        "total_usd": 0.00086461,
+        "cache_write_share": 0.582633,
+        "cache_read_share": 0.073629,
+        "uncached_input_share": 0.001388,
+        "output_share": 0.342351
+      },
+      "cost_reconciliation_abs_err_usd": 3.9e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6-luna|W2_log_triage_200kb|deepagents_default",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W2_log_triage_200kb",
+      "architecture": "deepagents_default",
+      "call_count": 6,
+      "folds_performed": 0,
+      "total_input_tokens": 196050,
+      "cache_write_tokens": 80333,
+      "cache_read_tokens": 115699,
+      "uncached_input_tokens": 18,
+      "output_tokens": 234,
+      "reported_cost_usd": 0.011317,
+      "cost_breakdown": {
+        "cache_write_usd": 0.010041625,
+        "cache_read_usd": 0.00115699,
+        "uncached_input_usd": 1.8e-06,
+        "output_usd": 0.000117,
+        "total_usd": 0.011317415,
+        "cache_write_share": 0.887272,
+        "cache_read_share": 0.102231,
+        "uncached_input_share": 0.000159,
+        "output_share": 0.010338
+      },
+      "cost_reconciliation_abs_err_usd": 4.15e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6-luna|W2_log_triage_200kb|strata_v02",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W2_log_triage_200kb",
+      "architecture": "strata_v02",
+      "call_count": 6,
+      "folds_performed": 0,
+      "total_input_tokens": 13350,
+      "cache_write_tokens": 3539,
+      "cache_read_tokens": 9793,
+      "uncached_input_tokens": 18,
+      "output_tokens": 660,
+      "reported_cost_usd": 0.000872,
+      "cost_breakdown": {
+        "cache_write_usd": 0.000442375,
+        "cache_read_usd": 9.793e-05,
+        "uncached_input_usd": 1.8e-06,
+        "output_usd": 0.00033,
+        "total_usd": 0.000872105,
+        "cache_write_share": 0.50725,
+        "cache_read_share": 0.112292,
+        "uncached_input_share": 0.002064,
+        "output_share": 0.378395
+      },
+      "cost_reconciliation_abs_err_usd": 1.05e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6-luna|W3_epistemic_surprise_drift|deepagents_default",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W3_epistemic_surprise_drift",
+      "architecture": "deepagents_default",
+      "call_count": 7,
+      "folds_performed": 0,
+      "total_input_tokens": 16997,
+      "cache_write_tokens": 2618,
+      "cache_read_tokens": 14264,
+      "uncached_input_tokens": 115,
+      "output_tokens": 198,
+      "reported_cost_usd": 0.00058,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00032725,
+        "cache_read_usd": 0.00014264,
+        "uncached_input_usd": 1.15e-05,
+        "output_usd": 9.9e-05,
+        "total_usd": 0.00058039,
+        "cache_write_share": 0.563845,
+        "cache_read_share": 0.245766,
+        "uncached_input_share": 0.019814,
+        "output_share": 0.170575
+      },
+      "cost_reconciliation_abs_err_usd": 3.9e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6-luna|W3_epistemic_surprise_drift|strata_v02",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W3_epistemic_surprise_drift",
+      "architecture": "strata_v02",
+      "call_count": 6,
+      "folds_performed": 0,
+      "total_input_tokens": 11133,
+      "cache_write_tokens": 2398,
+      "cache_read_tokens": 8717,
+      "uncached_input_tokens": 18,
+      "output_tokens": 481,
+      "reported_cost_usd": 0.000629,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00029975,
+        "cache_read_usd": 8.717e-05,
+        "uncached_input_usd": 1.8e-06,
+        "output_usd": 0.0002405,
+        "total_usd": 0.00062922,
+        "cache_write_share": 0.476383,
+        "cache_read_share": 0.138537,
+        "uncached_input_share": 0.002861,
+        "output_share": 0.382219
+      },
+      "cost_reconciliation_abs_err_usd": 2.2e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6-luna|W4_enterprise_50_tools|deepagents_default",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W4_enterprise_50_tools",
+      "architecture": "deepagents_default",
+      "call_count": 2,
+      "folds_performed": 0,
+      "total_input_tokens": 16677,
+      "cache_write_tokens": 8526,
+      "cache_read_tokens": 8145,
+      "uncached_input_tokens": 6,
+      "output_tokens": 286,
+      "reported_cost_usd": 0.001291,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00106575,
+        "cache_read_usd": 8.145e-05,
+        "uncached_input_usd": 6e-07,
+        "output_usd": 0.000143,
+        "total_usd": 0.0012908,
+        "cache_write_share": 0.825651,
+        "cache_read_share": 0.0631,
+        "uncached_input_share": 0.000465,
+        "output_share": 0.110784
+      },
+      "cost_reconciliation_abs_err_usd": 2e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6-luna|W4_enterprise_50_tools|deepagents_tool_search_bind",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W4_enterprise_50_tools",
+      "architecture": "deepagents_tool_search_bind",
+      "call_count": 4,
+      "folds_performed": 0,
+      "total_input_tokens": 12437,
+      "cache_write_tokens": 8711,
+      "cache_read_tokens": 3714,
+      "uncached_input_tokens": 12,
+      "output_tokens": 405,
+      "reported_cost_usd": 0.00133,
+      "cost_breakdown": {
+        "cache_write_usd": 0.001088875,
+        "cache_read_usd": 3.714e-05,
+        "uncached_input_usd": 1.2e-06,
+        "output_usd": 0.0002025,
+        "total_usd": 0.001329715,
+        "cache_write_share": 0.818878,
+        "cache_read_share": 0.027931,
+        "uncached_input_share": 0.000902,
+        "output_share": 0.152288
+      },
+      "cost_reconciliation_abs_err_usd": 2.85e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6-luna|W4_enterprise_50_tools|strata_v02",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W4_enterprise_50_tools",
+      "architecture": "strata_v02",
+      "call_count": 2,
+      "folds_performed": 0,
+      "total_input_tokens": 6287,
+      "cache_write_tokens": 3438,
+      "cache_read_tokens": 2843,
+      "uncached_input_tokens": 6,
+      "output_tokens": 359,
+      "reported_cost_usd": 0.000638,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00042975,
+        "cache_read_usd": 2.843e-05,
+        "uncached_input_usd": 6e-07,
+        "output_usd": 0.0001795,
+        "total_usd": 0.00063828,
+        "cache_write_share": 0.673294,
+        "cache_read_share": 0.044542,
+        "uncached_input_share": 0.00094,
+        "output_share": 0.281225
+      },
+      "cost_reconciliation_abs_err_usd": 2.8e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6-luna|W5_live_parallel_incident_4subagents|deepagents_isolated",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W5_live_parallel_incident_4subagents",
+      "architecture": "deepagents_isolated",
+      "call_count": 11,
+      "folds_performed": 0,
+      "total_input_tokens": 35456,
+      "cache_write_tokens": 18043,
+      "cache_read_tokens": 17380,
+      "uncached_input_tokens": 33,
+      "output_tokens": 597,
+      "reported_cost_usd": 0.002731,
+      "cost_breakdown": {
+        "cache_write_usd": 0.002255375,
+        "cache_read_usd": 0.0001738,
+        "uncached_input_usd": 3.3e-06,
+        "output_usd": 0.0002985,
+        "total_usd": 0.002730975,
+        "cache_write_share": 0.82585,
+        "cache_read_share": 0.06364,
+        "uncached_input_share": 0.001208,
+        "output_share": 0.109302
+      },
+      "cost_reconciliation_abs_err_usd": 2.5e-08
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6-luna|W5_live_parallel_incident_4subagents|deepagents_fork",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W5_live_parallel_incident_4subagents",
+      "architecture": "deepagents_fork",
+      "call_count": 14,
+      "folds_performed": 0,
+      "total_input_tokens": 76820,
+      "cache_write_tokens": 11053,
+      "cache_read_tokens": 65725,
+      "uncached_input_tokens": 42,
+      "output_tokens": 571,
+      "reported_cost_usd": 0.002329,
+      "cost_breakdown": {
+        "cache_write_usd": 0.001381625,
+        "cache_read_usd": 0.00065725,
+        "uncached_input_usd": 4.2e-06,
+        "output_usd": 0.0002855,
+        "total_usd": 0.002328575,
+        "cache_write_share": 0.593335,
+        "cache_read_share": 0.282254,
+        "uncached_input_share": 0.001804,
+        "output_share": 0.122607
+      },
+      "cost_reconciliation_abs_err_usd": 4.25e-07
+    },
+    {
+      "source_file": "live_v02_summary.json",
+      "run_key": "GPT6|openai_direct|gpt-6-luna|W5_live_parallel_incident_4subagents|strata_v02",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W5_live_parallel_incident_4subagents",
+      "architecture": "strata_v02",
+      "call_count": 11,
+      "folds_performed": 0,
+      "total_input_tokens": 43618,
+      "cache_write_tokens": 6704,
+      "cache_read_tokens": 36881,
+      "uncached_input_tokens": 33,
+      "output_tokens": 1563,
+      "reported_cost_usd": 0.001992,
+      "cost_breakdown": {
+        "cache_write_usd": 0.000838,
+        "cache_read_usd": 0.00036881,
+        "uncached_input_usd": 3.3e-06,
+        "output_usd": 0.0007815,
+        "total_usd": 0.00199161,
+        "cache_write_share": 0.420765,
+        "cache_read_share": 0.185182,
+        "uncached_input_share": 0.001657,
+        "output_share": 0.392396
+      },
+      "cost_reconciliation_abs_err_usd": 3.9e-07
+    },
+    {
+      "source_file": "live_v03_summary.json",
+      "run_key": "V03|openai_direct|gpt-6.1-terra|W1_repo_bug_hunt_12hop|strata_v03",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W1_repo_bug_hunt_12hop",
+      "architecture": "strata_v03",
+      "call_count": 9,
+      "folds_performed": 0,
+      "total_input_tokens": 24358,
+      "cache_write_tokens": 8769,
+      "cache_read_tokens": 15562,
+      "uncached_input_tokens": 27,
+      "output_tokens": 1183,
+      "reported_cost_usd": 0.017681,
+      "cost_breakdown": {
+        "cache_write_usd": 0.01096125,
+        "cache_read_usd": 0.0007781,
+        "uncached_input_usd": 2.7e-05,
+        "output_usd": 0.005915,
+        "total_usd": 0.01768135,
+        "cache_write_share": 0.619933,
+        "cache_read_share": 0.044007,
+        "uncached_input_share": 0.001527,
+        "output_share": 0.334533
+      },
+      "cost_reconciliation_abs_err_usd": 3.5e-07
+    },
+    {
+      "source_file": "live_v03_summary.json",
+      "run_key": "V03|openai_direct|gpt-6-luna|W1_repo_bug_hunt_12hop|strata_v03",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W1_repo_bug_hunt_12hop",
+      "architecture": "strata_v03",
+      "call_count": 5,
+      "folds_performed": 0,
+      "total_input_tokens": 16412,
+      "cache_write_tokens": 4524,
+      "cache_read_tokens": 11873,
+      "uncached_input_tokens": 15,
+      "output_tokens": 815,
+      "reported_cost_usd": 0.001093,
+      "cost_breakdown": {
+        "cache_write_usd": 0.0005655,
+        "cache_read_usd": 0.00011873,
+        "uncached_input_usd": 1.5e-06,
+        "output_usd": 0.0004075,
+        "total_usd": 0.00109323,
+        "cache_write_share": 0.517274,
+        "cache_read_share": 0.108605,
+        "uncached_input_share": 0.001372,
+        "output_share": 0.372749
+      },
+      "cost_reconciliation_abs_err_usd": 2.3e-07
+    },
+    {
+      "source_file": "live_v03_summary.json",
+      "run_key": "V03|openai_direct|gpt-6.1-terra|W2_log_triage_200kb|strata_v03",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W2_log_triage_200kb",
+      "architecture": "strata_v03",
+      "call_count": 4,
+      "folds_performed": 0,
+      "total_input_tokens": 7171,
+      "cache_write_tokens": 2392,
+      "cache_read_tokens": 4767,
+      "uncached_input_tokens": 12,
+      "output_tokens": 354,
+      "reported_cost_usd": 0.00501,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00299,
+        "cache_read_usd": 0.00023835,
+        "uncached_input_usd": 1.2e-05,
+        "output_usd": 0.00177,
+        "total_usd": 0.00501035,
+        "cache_write_share": 0.596765,
+        "cache_read_share": 0.047572,
+        "uncached_input_share": 0.002395,
+        "output_share": 0.353269
+      },
+      "cost_reconciliation_abs_err_usd": 3.5e-07
+    },
+    {
+      "source_file": "live_v03_summary.json",
+      "run_key": "V03|openai_direct|gpt-6-luna|W2_log_triage_200kb|strata_v03",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W2_log_triage_200kb",
+      "architecture": "strata_v03",
+      "call_count": 6,
+      "folds_performed": 0,
+      "total_input_tokens": 14183,
+      "cache_write_tokens": 3719,
+      "cache_read_tokens": 10446,
+      "uncached_input_tokens": 18,
+      "output_tokens": 666,
+      "reported_cost_usd": 0.000904,
+      "cost_breakdown": {
+        "cache_write_usd": 0.000464875,
+        "cache_read_usd": 0.00010446,
+        "uncached_input_usd": 1.8e-06,
+        "output_usd": 0.000333,
+        "total_usd": 0.000904135,
+        "cache_write_share": 0.514165,
+        "cache_read_share": 0.115536,
+        "uncached_input_share": 0.001991,
+        "output_share": 0.368308
+      },
+      "cost_reconciliation_abs_err_usd": 1.35e-07
+    },
+    {
+      "source_file": "live_v03_summary.json",
+      "run_key": "V03|openai_direct|gpt-6.1-terra|W4_enterprise_50_tools|strata_v03",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W4_enterprise_50_tools",
+      "architecture": "strata_v03",
+      "call_count": 2,
+      "folds_performed": 0,
+      "total_input_tokens": 6538,
+      "cache_write_tokens": 3554,
+      "cache_read_tokens": 2978,
+      "uncached_input_tokens": 6,
+      "output_tokens": 364,
+      "reported_cost_usd": 0.006417,
+      "cost_breakdown": {
+        "cache_write_usd": 0.0044425,
+        "cache_read_usd": 0.0001489,
+        "uncached_input_usd": 6e-06,
+        "output_usd": 0.00182,
+        "total_usd": 0.0064174,
+        "cache_write_share": 0.692259,
+        "cache_read_share": 0.023203,
+        "uncached_input_share": 0.000935,
+        "output_share": 0.283604
+      },
+      "cost_reconciliation_abs_err_usd": 4e-07
+    },
+    {
+      "source_file": "live_v03_summary.json",
+      "run_key": "V03|openai_direct|gpt-6-luna|W4_enterprise_50_tools|strata_v03",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W4_enterprise_50_tools",
+      "architecture": "strata_v03",
+      "call_count": 3,
+      "folds_performed": 0,
+      "total_input_tokens": 10100,
+      "cache_write_tokens": 3655,
+      "cache_read_tokens": 6436,
+      "uncached_input_tokens": 9,
+      "output_tokens": 386,
+      "reported_cost_usd": 0.000715,
+      "cost_breakdown": {
+        "cache_write_usd": 0.000456875,
+        "cache_read_usd": 6.436e-05,
+        "uncached_input_usd": 9e-07,
+        "output_usd": 0.000193,
+        "total_usd": 0.000715135,
+        "cache_write_share": 0.638865,
+        "cache_read_share": 0.089997,
+        "uncached_input_share": 0.001259,
+        "output_share": 0.269879
+      },
+      "cost_reconciliation_abs_err_usd": 1.35e-07
+    },
+    {
+      "source_file": "live_v03_summary.json",
+      "run_key": "V03|openai_direct|gpt-6.1-terra|W5_live_parallel_incident_4subagents|strata_v03",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W5_live_parallel_incident_4subagents",
+      "architecture": "strata_v03",
+      "call_count": 12,
+      "folds_performed": 0,
+      "total_input_tokens": 51074,
+      "cache_write_tokens": 9882,
+      "cache_read_tokens": 41156,
+      "uncached_input_tokens": 36,
+      "output_tokens": 1319,
+      "reported_cost_usd": 0.021041,
+      "cost_breakdown": {
+        "cache_write_usd": 0.0123525,
+        "cache_read_usd": 0.0020578,
+        "uncached_input_usd": 3.6e-05,
+        "output_usd": 0.006595,
+        "total_usd": 0.0210413,
+        "cache_write_share": 0.58706,
+        "cache_read_share": 0.097798,
+        "uncached_input_share": 0.001711,
+        "output_share": 0.313431
+      },
+      "cost_reconciliation_abs_err_usd": 3e-07
+    },
+    {
+      "source_file": "live_v03_summary.json",
+      "run_key": "V03|openai_direct|gpt-6-luna|W5_live_parallel_incident_4subagents|strata_v03",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W5_live_parallel_incident_4subagents",
+      "architecture": "strata_v03",
+      "call_count": 14,
+      "folds_performed": 0,
+      "total_input_tokens": 55761,
+      "cache_write_tokens": 6704,
+      "cache_read_tokens": 49015,
+      "uncached_input_tokens": 42,
+      "output_tokens": 1600,
+      "reported_cost_usd": 0.002132,
+      "cost_breakdown": {
+        "cache_write_usd": 0.000838,
+        "cache_read_usd": 0.00049015,
+        "uncached_input_usd": 4.2e-06,
+        "output_usd": 0.0008,
+        "total_usd": 0.00213235,
+        "cache_write_share": 0.392994,
+        "cache_read_share": 0.229864,
+        "uncached_input_share": 0.00197,
+        "output_share": 0.375173
+      },
+      "cost_reconciliation_abs_err_usd": 3.5e-07
+    },
+    {
+      "source_file": "live_v03_summary.json",
+      "run_key": "V03|openai_direct|gpt-6.1-terra|W3_epistemic_surprise_drift|strata_v03",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W3_epistemic_surprise_drift",
+      "architecture": "strata_v03",
+      "call_count": 5,
+      "folds_performed": 0,
+      "total_input_tokens": 9723,
+      "cache_write_tokens": 2455,
+      "cache_read_tokens": 7253,
+      "uncached_input_tokens": 15,
+      "output_tokens": 472,
+      "reported_cost_usd": 0.005806,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00306875,
+        "cache_read_usd": 0.00036265,
+        "uncached_input_usd": 1.5e-05,
+        "output_usd": 0.00236,
+        "total_usd": 0.0058064,
+        "cache_write_share": 0.528512,
+        "cache_read_share": 0.062457,
+        "uncached_input_share": 0.002583,
+        "output_share": 0.406448
+      },
+      "cost_reconciliation_abs_err_usd": 4e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P1|openai_direct|gpt-6.1-terra|P1_long_horizon_incident_marathon|deepagents_default|t1",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "P1_long_horizon_incident_marathon",
+      "architecture": "deepagents_default",
+      "call_count": 11,
+      "folds_performed": 0,
+      "total_input_tokens": 482142,
+      "cache_write_tokens": 59399,
+      "cache_read_tokens": 422710,
+      "uncached_input_tokens": 33,
+      "output_tokens": 620,
+      "reported_cost_usd": 0.098517,
+      "cost_breakdown": {
+        "cache_write_usd": 0.07424875,
+        "cache_read_usd": 0.0211355,
+        "uncached_input_usd": 3.3e-05,
+        "output_usd": 0.0031,
+        "total_usd": 0.09851725,
+        "cache_write_share": 0.753662,
+        "cache_read_share": 0.214536,
+        "uncached_input_share": 0.000335,
+        "output_share": 0.031467
+      },
+      "cost_reconciliation_abs_err_usd": 2.5e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P1|openai_direct|gpt-6.1-terra|P1_long_horizon_incident_marathon|strata_v04_marathon|t1",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "P1_long_horizon_incident_marathon",
+      "architecture": "strata_v04_marathon",
+      "call_count": 10,
+      "folds_performed": 3,
+      "total_input_tokens": 26608,
+      "cache_write_tokens": 7901,
+      "cache_read_tokens": 18677,
+      "uncached_input_tokens": 30,
+      "output_tokens": 1544,
+      "reported_cost_usd": 0.01856,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00987625,
+        "cache_read_usd": 0.00093385,
+        "uncached_input_usd": 3e-05,
+        "output_usd": 0.00772,
+        "total_usd": 0.0185601,
+        "cache_write_share": 0.532123,
+        "cache_read_share": 0.050315,
+        "uncached_input_share": 0.001616,
+        "output_share": 0.415946
+      },
+      "cost_reconciliation_abs_err_usd": 1e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P1|openai_direct|gpt-6-luna|P1_long_horizon_incident_marathon|deepagents_default|t1",
+      "model_name": "gpt-6-luna",
+      "workload_id": "P1_long_horizon_incident_marathon",
+      "architecture": "deepagents_default",
+      "call_count": 5,
+      "folds_performed": 0,
+      "total_input_tokens": 340766,
+      "cache_write_tokens": 84699,
+      "cache_read_tokens": 256052,
+      "uncached_input_tokens": 15,
+      "output_tokens": 546,
+      "reported_cost_usd": 0.013422,
+      "cost_breakdown": {
+        "cache_write_usd": 0.010587375,
+        "cache_read_usd": 0.00256052,
+        "uncached_input_usd": 1.5e-06,
+        "output_usd": 0.000273,
+        "total_usd": 0.013422395,
+        "cache_write_share": 0.788784,
+        "cache_read_share": 0.190765,
+        "uncached_input_share": 0.000112,
+        "output_share": 0.020339
+      },
+      "cost_reconciliation_abs_err_usd": 3.95e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P1|openai_direct|gpt-6-luna|P1_long_horizon_incident_marathon|strata_v04_marathon|t1",
+      "model_name": "gpt-6-luna",
+      "workload_id": "P1_long_horizon_incident_marathon",
+      "architecture": "strata_v04_marathon",
+      "call_count": 7,
+      "folds_performed": 3,
+      "total_input_tokens": 22253,
+      "cache_write_tokens": 9251,
+      "cache_read_tokens": 12981,
+      "uncached_input_tokens": 21,
+      "output_tokens": 1398,
+      "reported_cost_usd": 0.001987,
+      "cost_breakdown": {
+        "cache_write_usd": 0.001156375,
+        "cache_read_usd": 0.00012981,
+        "uncached_input_usd": 2.1e-06,
+        "output_usd": 0.000699,
+        "total_usd": 0.001987285,
+        "cache_write_share": 0.581887,
+        "cache_read_share": 0.06532,
+        "uncached_input_share": 0.001057,
+        "output_share": 0.351736
+      },
+      "cost_reconciliation_abs_err_usd": 2.85e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P2|openai_direct|gpt-6.1-terra|W2_log_triage_200kb|deepagents_vanilla|t1",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W2_log_triage_200kb",
+      "architecture": "deepagents_vanilla",
+      "call_count": 6,
+      "folds_performed": 0,
+      "total_input_tokens": 29221,
+      "cache_write_tokens": 12976,
+      "cache_read_tokens": 16227,
+      "uncached_input_tokens": 18,
+      "output_tokens": 596,
+      "reported_cost_usd": 0.020029,
+      "cost_breakdown": {
+        "cache_write_usd": 0.01622,
+        "cache_read_usd": 0.00081135,
+        "uncached_input_usd": 1.8e-05,
+        "output_usd": 0.00298,
+        "total_usd": 0.02002935,
+        "cache_write_share": 0.809812,
+        "cache_read_share": 0.040508,
+        "uncached_input_share": 0.000899,
+        "output_share": 0.148782
+      },
+      "cost_reconciliation_abs_err_usd": 3.5e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P2|openai_direct|gpt-6.1-terra|W2_log_triage_200kb|deepagents_strata_middleware|t1",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W2_log_triage_200kb",
+      "architecture": "deepagents_strata_middleware",
+      "call_count": 11,
+      "folds_performed": 2,
+      "total_input_tokens": 48723,
+      "cache_write_tokens": 10123,
+      "cache_read_tokens": 38567,
+      "uncached_input_tokens": 33,
+      "output_tokens": 561,
+      "reported_cost_usd": 0.01742,
+      "cost_breakdown": {
+        "cache_write_usd": 0.01265375,
+        "cache_read_usd": 0.00192835,
+        "uncached_input_usd": 3.3e-05,
+        "output_usd": 0.002805,
+        "total_usd": 0.0174201,
+        "cache_write_share": 0.726388,
+        "cache_read_share": 0.110697,
+        "uncached_input_share": 0.001894,
+        "output_share": 0.161021
+      },
+      "cost_reconciliation_abs_err_usd": 1e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P2|openai_direct|gpt-6.1-terra|W2_log_triage_200kb|strata_v04_native|t1",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W2_log_triage_200kb",
+      "architecture": "strata_v04_native",
+      "call_count": 4,
+      "folds_performed": 0,
+      "total_input_tokens": 7678,
+      "cache_write_tokens": 2688,
+      "cache_read_tokens": 4978,
+      "uncached_input_tokens": 12,
+      "output_tokens": 464,
+      "reported_cost_usd": 0.005941,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00336,
+        "cache_read_usd": 0.0002489,
+        "uncached_input_usd": 1.2e-05,
+        "output_usd": 0.00232,
+        "total_usd": 0.0059409,
+        "cache_write_share": 0.565571,
+        "cache_read_share": 0.041896,
+        "uncached_input_share": 0.00202,
+        "output_share": 0.390513
+      },
+      "cost_reconciliation_abs_err_usd": 1e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P2|openai_direct|gpt-6-luna|W2_log_triage_200kb|deepagents_vanilla|t1",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W2_log_triage_200kb",
+      "architecture": "deepagents_vanilla",
+      "call_count": 6,
+      "folds_performed": 0,
+      "total_input_tokens": 189412,
+      "cache_write_tokens": 80232,
+      "cache_read_tokens": 109162,
+      "uncached_input_tokens": 18,
+      "output_tokens": 227,
+      "reported_cost_usd": 0.011236,
+      "cost_breakdown": {
+        "cache_write_usd": 0.010029,
+        "cache_read_usd": 0.00109162,
+        "uncached_input_usd": 1.8e-06,
+        "output_usd": 0.0001135,
+        "total_usd": 0.01123592,
+        "cache_write_share": 0.892584,
+        "cache_read_share": 0.097154,
+        "uncached_input_share": 0.00016,
+        "output_share": 0.010102
+      },
+      "cost_reconciliation_abs_err_usd": 8e-08
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P2|openai_direct|gpt-6-luna|W2_log_triage_200kb|deepagents_strata_middleware|t1",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W2_log_triage_200kb",
+      "architecture": "deepagents_strata_middleware",
+      "call_count": 11,
+      "folds_performed": 3,
+      "total_input_tokens": 57065,
+      "cache_write_tokens": 23556,
+      "cache_read_tokens": 33476,
+      "uncached_input_tokens": 33,
+      "output_tokens": 742,
+      "reported_cost_usd": 0.003654,
+      "cost_breakdown": {
+        "cache_write_usd": 0.0029445,
+        "cache_read_usd": 0.00033476,
+        "uncached_input_usd": 3.3e-06,
+        "output_usd": 0.000371,
+        "total_usd": 0.00365356,
+        "cache_write_share": 0.805926,
+        "cache_read_share": 0.091626,
+        "uncached_input_share": 0.000903,
+        "output_share": 0.101545
+      },
+      "cost_reconciliation_abs_err_usd": 4.4e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P2|openai_direct|gpt-6-luna|W2_log_triage_200kb|strata_v04_native|t1",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W2_log_triage_200kb",
+      "architecture": "strata_v04_native",
+      "call_count": 5,
+      "folds_performed": 0,
+      "total_input_tokens": 11655,
+      "cache_write_tokens": 3383,
+      "cache_read_tokens": 8257,
+      "uncached_input_tokens": 15,
+      "output_tokens": 788,
+      "reported_cost_usd": 0.000901,
+      "cost_breakdown": {
+        "cache_write_usd": 0.000422875,
+        "cache_read_usd": 8.257e-05,
+        "uncached_input_usd": 1.5e-06,
+        "output_usd": 0.000394,
+        "total_usd": 0.000900945,
+        "cache_write_share": 0.469368,
+        "cache_read_share": 0.091648,
+        "uncached_input_share": 0.001665,
+        "output_share": 0.437319
+      },
+      "cost_reconciliation_abs_err_usd": 5.5e-08
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P2|openai_direct|gpt-6.1-terra|W1_repo_bug_hunt_12hop|deepagents_strata_middleware|t1",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W1_repo_bug_hunt_12hop",
+      "architecture": "deepagents_strata_middleware",
+      "call_count": 8,
+      "folds_performed": 0,
+      "total_input_tokens": 29108,
+      "cache_write_tokens": 8064,
+      "cache_read_tokens": 21020,
+      "uncached_input_tokens": 24,
+      "output_tokens": 664,
+      "reported_cost_usd": 0.014475,
+      "cost_breakdown": {
+        "cache_write_usd": 0.01008,
+        "cache_read_usd": 0.001051,
+        "uncached_input_usd": 2.4e-05,
+        "output_usd": 0.00332,
+        "total_usd": 0.014475,
+        "cache_write_share": 0.696373,
+        "cache_read_share": 0.072608,
+        "uncached_input_share": 0.001658,
+        "output_share": 0.229361
+      },
+      "cost_reconciliation_abs_err_usd": 0.0
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P3|openai_direct|gpt-6.1-terra|W5_live_parallel_incident_4subagents|strata_v04_native|t1",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W5_live_parallel_incident_4subagents",
+      "architecture": "strata_v04_native",
+      "call_count": 12,
+      "folds_performed": 0,
+      "total_input_tokens": 49066,
+      "cache_write_tokens": 7500,
+      "cache_read_tokens": 41530,
+      "uncached_input_tokens": 36,
+      "output_tokens": 1328,
+      "reported_cost_usd": 0.018128,
+      "cost_breakdown": {
+        "cache_write_usd": 0.009375,
+        "cache_read_usd": 0.0020765,
+        "uncached_input_usd": 3.6e-05,
+        "output_usd": 0.00664,
+        "total_usd": 0.0181275,
+        "cache_write_share": 0.51717,
+        "cache_read_share": 0.11455,
+        "uncached_input_share": 0.001986,
+        "output_share": 0.366294
+      },
+      "cost_reconciliation_abs_err_usd": 5e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P3|openai_direct|gpt-6.1-terra|W5_live_parallel_incident_4subagents|strata_v04_native|t2",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W5_live_parallel_incident_4subagents",
+      "architecture": "strata_v04_native",
+      "call_count": 12,
+      "folds_performed": 0,
+      "total_input_tokens": 49807,
+      "cache_write_tokens": 4668,
+      "cache_read_tokens": 45103,
+      "uncached_input_tokens": 36,
+      "output_tokens": 1316,
+      "reported_cost_usd": 0.014706,
+      "cost_breakdown": {
+        "cache_write_usd": 0.005835,
+        "cache_read_usd": 0.00225515,
+        "uncached_input_usd": 3.6e-05,
+        "output_usd": 0.00658,
+        "total_usd": 0.01470615,
+        "cache_write_share": 0.396773,
+        "cache_read_share": 0.153347,
+        "uncached_input_share": 0.002448,
+        "output_share": 0.447432
+      },
+      "cost_reconciliation_abs_err_usd": 1.5e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P3|openai_direct|gpt-6.1-terra|W5_live_parallel_incident_4subagents|strata_v04_native|t3",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W5_live_parallel_incident_4subagents",
+      "architecture": "strata_v04_native",
+      "call_count": 12,
+      "folds_performed": 0,
+      "total_input_tokens": 48922,
+      "cache_write_tokens": 3791,
+      "cache_read_tokens": 45095,
+      "uncached_input_tokens": 36,
+      "output_tokens": 1266,
+      "reported_cost_usd": 0.013359,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00473875,
+        "cache_read_usd": 0.00225475,
+        "uncached_input_usd": 3.6e-05,
+        "output_usd": 0.00633,
+        "total_usd": 0.0133595,
+        "cache_write_share": 0.35471,
+        "cache_read_share": 0.168775,
+        "uncached_input_share": 0.002695,
+        "output_share": 0.47382
+      },
+      "cost_reconciliation_abs_err_usd": 5e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P3|openai_direct|gpt-6-luna|W5_live_parallel_incident_4subagents|strata_v04_native|t1",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W5_live_parallel_incident_4subagents",
+      "architecture": "strata_v04_native",
+      "call_count": 12,
+      "folds_performed": 0,
+      "total_input_tokens": 49671,
+      "cache_write_tokens": 7063,
+      "cache_read_tokens": 42572,
+      "uncached_input_tokens": 36,
+      "output_tokens": 1240,
+      "reported_cost_usd": 0.001932,
+      "cost_breakdown": {
+        "cache_write_usd": 0.000882875,
+        "cache_read_usd": 0.00042572,
+        "uncached_input_usd": 3.6e-06,
+        "output_usd": 0.00062,
+        "total_usd": 0.001932195,
+        "cache_write_share": 0.456929,
+        "cache_read_share": 0.22033,
+        "uncached_input_share": 0.001863,
+        "output_share": 0.320879
+      },
+      "cost_reconciliation_abs_err_usd": 1.95e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P3|openai_direct|gpt-6-luna|W5_live_parallel_incident_4subagents|strata_v04_native|t2",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W5_live_parallel_incident_4subagents",
+      "architecture": "strata_v04_native",
+      "call_count": 11,
+      "folds_performed": 0,
+      "total_input_tokens": 47828,
+      "cache_write_tokens": 4585,
+      "cache_read_tokens": 43210,
+      "uncached_input_tokens": 33,
+      "output_tokens": 1526,
+      "reported_cost_usd": 0.001772,
+      "cost_breakdown": {
+        "cache_write_usd": 0.000573125,
+        "cache_read_usd": 0.0004321,
+        "uncached_input_usd": 3.3e-06,
+        "output_usd": 0.000763,
+        "total_usd": 0.001771525,
+        "cache_write_share": 0.323521,
+        "cache_read_share": 0.243914,
+        "uncached_input_share": 0.001863,
+        "output_share": 0.430702
+      },
+      "cost_reconciliation_abs_err_usd": 4.75e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P3|openai_direct|gpt-6-luna|W5_live_parallel_incident_4subagents|strata_v04_native|t3",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W5_live_parallel_incident_4subagents",
+      "architecture": "strata_v04_native",
+      "call_count": 12,
+      "folds_performed": 0,
+      "total_input_tokens": 51258,
+      "cache_write_tokens": 3665,
+      "cache_read_tokens": 47557,
+      "uncached_input_tokens": 36,
+      "output_tokens": 1204,
+      "reported_cost_usd": 0.001539,
+      "cost_breakdown": {
+        "cache_write_usd": 0.000458125,
+        "cache_read_usd": 0.00047557,
+        "uncached_input_usd": 3.6e-06,
+        "output_usd": 0.000602,
+        "total_usd": 0.001539295,
+        "cache_write_share": 0.29762,
+        "cache_read_share": 0.308953,
+        "uncached_input_share": 0.002339,
+        "output_share": 0.391088
+      },
+      "cost_reconciliation_abs_err_usd": 2.95e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P3|openai_direct|gpt-6.1-terra|W2_log_triage_200kb|strata_v04_native|t1",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W2_log_triage_200kb",
+      "architecture": "strata_v04_native",
+      "call_count": 4,
+      "folds_performed": 0,
+      "total_input_tokens": 7813,
+      "cache_write_tokens": 1528,
+      "cache_read_tokens": 6273,
+      "uncached_input_tokens": 12,
+      "output_tokens": 459,
+      "reported_cost_usd": 0.004531,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00191,
+        "cache_read_usd": 0.00031365,
+        "uncached_input_usd": 1.2e-05,
+        "output_usd": 0.002295,
+        "total_usd": 0.00453065,
+        "cache_write_share": 0.421573,
+        "cache_read_share": 0.069228,
+        "uncached_input_share": 0.002649,
+        "output_share": 0.50655
+      },
+      "cost_reconciliation_abs_err_usd": 3.5e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P3|openai_direct|gpt-6.1-terra|W2_log_triage_200kb|strata_v04_native|t2",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W2_log_triage_200kb",
+      "architecture": "strata_v04_native",
+      "call_count": 4,
+      "folds_performed": 0,
+      "total_input_tokens": 7788,
+      "cache_write_tokens": 1435,
+      "cache_read_tokens": 6341,
+      "uncached_input_tokens": 12,
+      "output_tokens": 407,
+      "reported_cost_usd": 0.004158,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00179375,
+        "cache_read_usd": 0.00031705,
+        "uncached_input_usd": 1.2e-05,
+        "output_usd": 0.002035,
+        "total_usd": 0.0041578,
+        "cache_write_share": 0.431418,
+        "cache_read_share": 0.076254,
+        "uncached_input_share": 0.002886,
+        "output_share": 0.489442
+      },
+      "cost_reconciliation_abs_err_usd": 2e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P3|openai_direct|gpt-6.1-terra|W2_log_triage_200kb|strata_v04_native|t3",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W2_log_triage_200kb",
+      "architecture": "strata_v04_native",
+      "call_count": 4,
+      "folds_performed": 0,
+      "total_input_tokens": 7577,
+      "cache_write_tokens": 1323,
+      "cache_read_tokens": 6242,
+      "uncached_input_tokens": 12,
+      "output_tokens": 425,
+      "reported_cost_usd": 0.004103,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00165375,
+        "cache_read_usd": 0.0003121,
+        "uncached_input_usd": 1.2e-05,
+        "output_usd": 0.002125,
+        "total_usd": 0.00410285,
+        "cache_write_share": 0.403073,
+        "cache_read_share": 0.076069,
+        "uncached_input_share": 0.002925,
+        "output_share": 0.517933
+      },
+      "cost_reconciliation_abs_err_usd": 1.5e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P4a|openai_direct|gpt-6.1-terra|P4a_hedged_straggler_cancel|strata_v04_hedged|t1",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "P4a_hedged_straggler_cancel",
+      "architecture": "strata_v04_hedged",
+      "call_count": 5,
+      "folds_performed": 0,
+      "total_input_tokens": 7900,
+      "cache_write_tokens": 2197,
+      "cache_read_tokens": 5688,
+      "uncached_input_tokens": 15,
+      "output_tokens": 353,
+      "reported_cost_usd": 0.004811,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00274625,
+        "cache_read_usd": 0.0002844,
+        "uncached_input_usd": 1.5e-05,
+        "output_usd": 0.001765,
+        "total_usd": 0.00481065,
+        "cache_write_share": 0.570869,
+        "cache_read_share": 0.059119,
+        "uncached_input_share": 0.003118,
+        "output_share": 0.366894
+      },
+      "cost_reconciliation_abs_err_usd": 3.5e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P4a|openai_direct|gpt-6.1-terra|P4a_hedged_straggler_cancel|strata_v04_unhedged_primary|t1",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "P4a_hedged_straggler_cancel",
+      "architecture": "strata_v04_unhedged_primary",
+      "call_count": 2,
+      "folds_performed": 0,
+      "total_input_tokens": 2744,
+      "cache_write_tokens": 244,
+      "cache_read_tokens": 2494,
+      "uncached_input_tokens": 6,
+      "output_tokens": 113,
+      "reported_cost_usd": 0.001001,
+      "cost_breakdown": {
+        "cache_write_usd": 0.000305,
+        "cache_read_usd": 0.0001247,
+        "uncached_input_usd": 6e-06,
+        "output_usd": 0.000565,
+        "total_usd": 0.0010007,
+        "cache_write_share": 0.304787,
+        "cache_read_share": 0.124613,
+        "uncached_input_share": 0.005996,
+        "output_share": 0.564605
+      },
+      "cost_reconciliation_abs_err_usd": 3e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P4c|openai_responses|gpt-6.1-terra|W1_repo_bug_hunt_12hop|strata_v04_responses_low|t1",
+      "model_name": "gpt-6.1-terra",
+      "workload_id": "W1_repo_bug_hunt_12hop",
+      "architecture": "strata_v04_responses_low",
+      "call_count": 4,
+      "folds_performed": 0,
+      "total_input_tokens": 11056,
+      "cache_write_tokens": 4193,
+      "cache_read_tokens": 6851,
+      "uncached_input_tokens": 12,
+      "output_tokens": 555,
+      "reported_cost_usd": 0.008371,
+      "cost_breakdown": {
+        "cache_write_usd": 0.00524125,
+        "cache_read_usd": 0.00034255,
+        "uncached_input_usd": 1.2e-05,
+        "output_usd": 0.002775,
+        "total_usd": 0.0083708,
+        "cache_write_share": 0.626135,
+        "cache_read_share": 0.040922,
+        "uncached_input_share": 0.001434,
+        "output_share": 0.33151
+      },
+      "cost_reconciliation_abs_err_usd": 2e-07
+    },
+    {
+      "source_file": "live_v04_summary.json",
+      "run_key": "P4c|openai_responses|gpt-6-luna|W1_repo_bug_hunt_12hop|strata_v04_responses_low|t1",
+      "model_name": "gpt-6-luna",
+      "workload_id": "W1_repo_bug_hunt_12hop",
+      "architecture": "strata_v04_responses_low",
+      "call_count": 4,
+      "folds_performed": 0,
+      "total_input_tokens": 11552,
+      "cache_write_tokens": 4239,
+      "cache_read_tokens": 7301,
+      "uncached_input_tokens": 12,
+      "output_tokens": 545,
+      "reported_cost_usd": 0.000877,
+      "cost_breakdown": {
+        "cache_write_usd": 0.000529875,
+        "cache_read_usd": 7.301e-05,
+        "uncached_input_usd": 1.2e-06,
+        "output_usd": 0.0002725,
+        "total_usd": 0.000876585,
+        "cache_write_share": 0.604476,
+        "cache_read_share": 0.083289,
+        "uncached_input_share": 0.001369,
+        "output_share": 0.310865
+      },
+      "cost_reconciliation_abs_err_usd": 4.15e-07
+    }
+  ]
+}
