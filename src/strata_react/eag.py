@@ -15,15 +15,21 @@ import json
 import re
 import time
 from collections import defaultdict, deque
+from collections.abc import Callable
 from typing import Any
 
 from strata_react.handles import (
+    MAX_DIAG_BYTES,
     HandleStore,
+    _ACTIVE_DIAG_SINK,
     _count_items,
     _detect_kind,
+    _extract_dotted_path_strict,
     _normalize_preview,
+    _parse_json_or_jsonl,
     _summarize_schema,
     canonical_bytes,
+    clamp_utf8_bytes,
     looks_like_error,
 )
 from strata_react.types import (
@@ -34,12 +40,15 @@ from strata_react.types import (
     HandleDigest,
 )
 
+# Requires [A-Za-z_] immediately after '$' so currency literals ($15000, $12.50) NEVER match.
 _REF_RE = re.compile(
-    r"^\$([A-Za-z_][A-Za-z0-9_-]*)(?:\.(data|raw|preview|uri|handle_id|text|items))?$"
+    r"^\$([A-Za-z_][A-Za-z0-9_-]*)((?:\.[A-Za-z0-9_-]+|\[\d+\]|\[\*\])+)?$"
 )
 _EMBEDDED_REF_RE = re.compile(
-    r"(?<![A-Za-z0-9_\\$])\$([A-Za-z_][A-Za-z0-9_-]*)(?:\.(data|raw|preview|uri|handle_id|text|items))?(?![A-Za-z0-9_])"
+    r"(?<![A-Za-z0-9_\\$])\$([A-Za-z_][A-Za-z0-9_-]*)((?:\.[A-Za-z0-9_-]+|\[\d+\]|\[\*\])+)?(?![A-Za-z0-9_])"
 )
+_META_ATTRS_STRICT = frozenset({"preview", "uri", "handle_id", "raw", "data"})
+_META_ATTRS_FALLBACK = frozenset({"text", "items"})
 _INTERNAL_ARG_KEYS = {"_hedge_group"}
 _EMBEDDED_SCALAR_MAX_CHARS = 240
 _DIAGNOSTIC_DP_OPS = {
@@ -47,6 +56,10 @@ _DIAGNOSTIC_DP_OPS = {
     "dp.json_select",
     "dp.regex_extract",
     "dp.aggregate",
+    "dp.top_k",
+    "dp.sort_by",
+    "dp.compute",
+    "dp.render_template",
 }
 
 
@@ -71,13 +84,52 @@ def _extract_refs(value: Any) -> list[tuple[str, str | None]]:
     return refs
 
 
+def _resolve_ref_attr(
+    raw: Any,
+    digest: HandleDigest,
+    path_suffix: str | None,
+    *,
+    source_label: str = "$ref",
+) -> Any:
+    """Resolve optional v0.4 meta-attr OR generalized dotted JSON path against *raw*."""
+    if not path_suffix:
+        return raw
+    bare_attr = (
+        path_suffix[1:]
+        if path_suffix.startswith(".") and "." not in path_suffix[1:] and "[" not in path_suffix
+        else None
+    )
+    if bare_attr in _META_ATTRS_STRICT:
+        return _attr_from_payload(raw, digest, bare_attr)
+
+    parsed = _parse_json_or_jsonl(raw)
+    if bare_attr in _META_ATTRS_FALLBACK:
+        if isinstance(parsed, dict) and bare_attr in parsed:
+            return parsed[bare_attr]
+        return _attr_from_payload(raw, digest, bare_attr)
+
+    if isinstance(parsed, (dict, list)):
+        ok, val, err = _extract_dotted_path_strict(parsed, path_suffix, source_label=source_label)
+        if ok:
+            return val
+        raise KeyError(err)
+
+    raise KeyError(
+        clamp_utf8_bytes(
+            f"Cannot traverse '{path_suffix}' on {digest.kind} {source_label} ({type(raw).__name__})"
+        )
+    )
+
+
 def _stringify_embedded_ref(
     raw: Any,
     digest: HandleDigest,
-    attr: str | None,
+    path_suffix: str | None,
+    *,
+    source_label: str = "$ref",
 ) -> str:
     """Render a resolved reference safely for interpolation inside a larger string."""
-    val = _attr_from_payload(raw, digest, attr)
+    val = _resolve_ref_attr(raw, digest, path_suffix, source_label=source_label)
     if val is None:
         return "null"
     if isinstance(val, bool):
@@ -85,7 +137,7 @@ def _stringify_embedded_ref(
     if isinstance(val, (int, float)):
         return str(val)
     if isinstance(val, str):
-        if attr in {"preview", "uri", "handle_id", "text"}:
+        if path_suffix in {".preview", ".uri", ".handle_id", ".text", "preview", "uri", "handle_id", "text"}:
             return val
         if len(val) <= _EMBEDDED_SCALAR_MAX_CHARS:
             return val
@@ -298,6 +350,11 @@ class EAGExecutor:
         max_inline_chars: int = 8000,
         inline_threshold_bytes: int = 0,
         wave_inline_budget_bytes: int = 12288,
+        enable_transactions: bool = False,
+        transaction_overlay: Any = None,
+        on_tx_begin: Callable[[EAGPlan], Any] | None = None,
+        on_tx_commit: Callable[[EAGPlan, EAGExecutionReport], Any] | None = None,
+        on_tx_rollback: Callable[[EAGPlan, dict[str, Any]], Any] | None = None,
     ) -> None:
         self._handle_store = handle_store
         self._dp_op_names: set[str] = set()
@@ -314,6 +371,17 @@ class EAGExecutor:
         self._max_inline_chars = max_inline_chars
         self._inline_threshold_bytes = max(0, int(inline_threshold_bytes))
         self._wave_inline_budget_bytes = max(0, int(wave_inline_budget_bytes))
+        self._enable_transactions = bool(
+            enable_transactions
+            or transaction_overlay is not None
+            or on_tx_begin is not None
+            or on_tx_commit is not None
+            or on_tx_rollback is not None
+        )
+        self._transaction_overlay = transaction_overlay
+        self._on_tx_begin = on_tx_begin
+        self._on_tx_commit = on_tx_commit
+        self._on_tx_rollback = on_tx_rollback
 
     @property
     def inline_threshold_bytes(self) -> int:
@@ -429,37 +497,46 @@ class EAGExecutor:
         completed_digests: dict[str, HandleDigest],
     ) -> Any:
         if isinstance(value, str):
-            match = _REF_RE.match(value.strip())
+            stripped = value.strip()
+            match = _REF_RE.match(stripped)
             if match:
-                ref_name, attr = match.group(1), match.group(2)
+                ref_name, path_suffix = match.group(1), match.group(2)
                 if ref_name in node_ids:
                     if ref_name in completed_raw:
-                        return _attr_from_payload(
+                        return _resolve_ref_attr(
                             completed_raw[ref_name],
                             completed_digests[ref_name],
-                            attr,
+                            path_suffix,
+                            source_label=stripped,
                         )
                     raise KeyError(f"Referenced node {ref_name!r} has no completed result")
                 if self._handle_store.has(ref_name):
                     digest = self._handle_store.get_digest(ref_name)
                     raw = self._handle_store.get_raw(ref_name)
-                    return _attr_from_payload(raw, digest, attr)
+                    return _resolve_ref_attr(raw, digest, path_suffix, source_label=stripped)
                 return value
 
             def _replace_embedded(m: re.Match[str]) -> str:
-                ref_name, attr = m.group(1), m.group(2)
+                ref_name, path_suffix = m.group(1), m.group(2)
+                src_label = m.group(0)
                 if ref_name in node_ids:
                     if ref_name in completed_raw:
                         return _stringify_embedded_ref(
                             completed_raw[ref_name],
                             completed_digests[ref_name],
-                            attr,
+                            path_suffix,
+                            source_label=src_label,
                         )
                     raise KeyError(f"Referenced node {ref_name!r} has no completed result")
                 if self._handle_store.has(ref_name):
                     digest = self._handle_store.get_digest(ref_name)
                     raw = self._handle_store.get_raw(ref_name)
-                    return _stringify_embedded_ref(raw, digest, attr)
+                    return _stringify_embedded_ref(
+                        raw,
+                        digest,
+                        path_suffix,
+                        source_label=src_label,
+                    )
                 return m.group(0)
 
             return _EMBEDDED_REF_RE.sub(_replace_embedded, value)
@@ -546,20 +623,41 @@ class EAGExecutor:
         completed_digests: dict[str, HandleDigest] = {}
         completed_raw: dict[str, Any] = {}
         node_durations: dict[str, float] = {}
+        node_diags: dict[str, list[str]] = defaultdict(list)
         skipped_set: set[str] = set()
         failed_set: set[str] = set()
         won_groups: set[str] = set()
         tripped_guard: dict[str, Any] | None = None
         aborted_all = False
 
-        running: dict[str, asyncio.Task[tuple[str, Any, float]]] = {}
+        tx_active = False
+        tx_settled = False
+        if self._enable_transactions:
+            tx_active = True
+            if self._on_tx_begin is not None:
+                res = self._on_tx_begin(plan)
+                if inspect.isawaitable(res):
+                    await res
+            if self._transaction_overlay is not None and hasattr(self._transaction_overlay, "begin"):
+                begin_fn = self._transaction_overlay.begin
+                if callable(begin_fn):
+                    bres = begin_fn()
+                    if inspect.isawaitable(bres):
+                        await bres
+
+        running: dict[str, asyncio.Task[tuple[str, Any, float, list[str]]]] = {}
         pending: set[str] = set(nodes.keys())
 
-        async def _run_node(nid: str, kwargs: dict[str, Any]) -> tuple[str, Any, float]:
+        async def _run_node(nid: str, kwargs: dict[str, Any]) -> tuple[str, Any, float, list[str]]:
             t0 = time.perf_counter()
-            raw = await self._invoke_tool(nodes[nid].op, kwargs)
+            sink: list[str] = []
+            tok = _ACTIVE_DIAG_SINK.set(sink)
+            try:
+                raw = await self._invoke_tool(nodes[nid].op, kwargs)
+            finally:
+                _ACTIVE_DIAG_SINK.reset(tok)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            return nid, raw, elapsed_ms
+            return nid, raw, elapsed_ms, sink
 
         def _mark_skipped(target_ids: set[str]) -> None:
             for tid in target_ids:
@@ -582,6 +680,7 @@ class EAGExecutor:
             return _build_inline_digest(nid, raw, self._max_inline_chars)
 
         def _schedule_ready() -> None:
+            nonlocal aborted_all
             if aborted_all:
                 return
             ready = [
@@ -594,19 +693,44 @@ class EAGExecutor:
             ready.sort(key=lambda nid: order[nid])
             for nid in ready:
                 if not self._enable_parallel and running:
-                    # Wait for the single in-flight node unless hedging?
-                    # Sequential ablation runs strictly one node at a time.
                     break
                 if nid in hedge_groups and hedge_groups[nid] in won_groups:
                     pending.discard(nid)
                     skipped_set.add(nid)
                     continue
-                kwargs = self._resolve_args(
-                    nodes[nid].args,
-                    node_ids,
-                    completed_raw,
-                    completed_digests,
-                )
+                try:
+                    kwargs = self._resolve_args(
+                        nodes[nid].args,
+                        node_ids,
+                        completed_raw,
+                        completed_digests,
+                    )
+                except Exception as exc:
+                    pending.discard(nid)
+                    failed_set.add(nid)
+                    msg = clamp_utf8_bytes(f"{type(exc).__name__}: {exc}", MAX_DIAG_BYTES)
+                    node_diags[nid].append(msg)
+                    on_fail = (
+                        "abort_all"
+                        if any(_coerce_guard(g).on_fail == "abort_all" for g in nodes[nid].guards)
+                        else "abort_branch"
+                    )
+                    _record_trip(
+                        {
+                            "node_id": nid,
+                            "guard": "ref_error",
+                            "on_fail": on_fail,
+                            "reason": msg,
+                            "preview": msg[:160],
+                        }
+                    )
+                    if on_fail == "abort_all":
+                        aborted_all = True
+                        cancelled_tasks_to_drain.extend(running.values())
+                        _mark_skipped(set(pending) | set(running.keys()))
+                        return
+                    _mark_skipped(self._transitive_dependents(nid, dependents))
+                    continue
                 pending.discard(nid)
                 running[nid] = asyncio.create_task(_run_node(nid, kwargs))
 
@@ -681,7 +805,9 @@ class EAGExecutor:
                         _mark_skipped(self._transitive_dependents(nid, dependents))
                         continue
 
-                    _done_nid, raw, elapsed_ms = task.result()
+                    _done_nid, raw, elapsed_ms, sink = task.result()
+                    if sink:
+                        node_diags[nid].extend(clamp_utf8_bytes(s, MAX_DIAG_BYTES) for s in sink)
                     digest = _store_result(nid, raw)
 
                     # Evaluate guards
@@ -742,6 +868,21 @@ class EAGExecutor:
 
                 if aborted_all:
                     break
+        except BaseException as exc:
+            if tx_active and not tx_settled:
+                info = {"node_id": "wave", "guard": "exception", "on_fail": "abort_all", "reason": f"{type(exc).__name__}: {exc}"}
+                if self._on_tx_rollback is not None:
+                    rb_res = self._on_tx_rollback(plan, info)
+                    if inspect.isawaitable(rb_res):
+                        await rb_res
+                if self._transaction_overlay is not None and hasattr(self._transaction_overlay, "rollback"):
+                    rb_fn = self._transaction_overlay.rollback
+                    if callable(rb_fn):
+                        ov_rb = rb_fn()
+                        if inspect.isawaitable(ov_rb):
+                            await ov_rb
+                tx_settled = True
+            raise
         finally:
             pending_drain = [t for t in cancelled_tasks_to_drain if not t.done()]
             if pending_drain:
@@ -816,6 +957,12 @@ class EAGExecutor:
                         f"valid wave nodes={wave_nodes_str} handles={handles_str}]"
                     )
 
+            # Per-node <200B fuzzy diagnostics emitted by dp.* operators
+            for dmsg in node_diags.get(nid, ()):
+                clamped = clamp_utf8_bytes(dmsg, MAX_DIAG_BYTES)
+                if clamped not in parts:
+                    parts.append(clamped)
+
             if nid in completed_digests:
                 digest = completed_digests[nid]
                 raw_val = completed_raw[nid]
@@ -871,4 +1018,40 @@ class EAGExecutor:
         )
         object.__setattr__(report, "_inlined_payloads", inlined_payloads)
         object.__setattr__(report, "_zero_result_hints", zero_result_hints)
+
+        tx_status = "disabled"
+        if tx_active and not tx_settled:
+            should_rollback = bool(
+                tripped_guard is not None and tripped_guard.get("on_fail") == "abort_all"
+            )
+            if should_rollback:
+                if self._on_tx_rollback is not None:
+                    rb_res = self._on_tx_rollback(plan, tripped_guard or {})
+                    if inspect.isawaitable(rb_res):
+                        await rb_res
+                if self._transaction_overlay is not None and hasattr(self._transaction_overlay, "rollback"):
+                    rb_fn = self._transaction_overlay.rollback
+                    if callable(rb_fn):
+                        ov_rb = rb_fn()
+                        if inspect.isawaitable(ov_rb):
+                            await ov_rb
+                tx_status = "rolled_back"
+            else:
+                if self._on_tx_commit is not None:
+                    cm_res = self._on_tx_commit(plan, report)
+                    if inspect.isawaitable(cm_res):
+                        await cm_res
+                tx_status = "committed"
+                if self._transaction_overlay is not None and hasattr(self._transaction_overlay, "commit"):
+                    cm_fn = self._transaction_overlay.commit
+                    if callable(cm_fn):
+                        ov_cm = cm_fn()
+                        if inspect.isawaitable(ov_cm):
+                            ov_cm = await ov_cm
+                        if hasattr(ov_cm, "committed") and not getattr(ov_cm, "committed"):
+                            tx_status = "commit_failed"
+                        elif isinstance(ov_cm, dict) and ov_cm.get("committed") is False:
+                            tx_status = "commit_failed"
+            tx_settled = True
+        object.__setattr__(report, "_tx_status", tx_status)
         return report

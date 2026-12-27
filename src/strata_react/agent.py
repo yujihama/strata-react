@@ -16,10 +16,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
+import contextvars
 import inspect
 import json
 from pathlib import PurePosixPath
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 
 from deepagents.backends.protocol import BackendProtocol
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -48,6 +49,7 @@ from strata_react.swarm_runtime import (
     parse_subagent_tasks,
     render_eag_observation,
 )
+from strata_react.transactional import CommitLedger, CommitResult, TransactionalOverlayBackend
 from strata_react.types import EpochCheckpoint, HandleDigest
 
 _MAX_INLINE_CHARS = 100_000
@@ -644,6 +646,167 @@ def _record_file_edit_clue(
         edited_files.append(clue)
 
 
+class _ContextVarBackendProxy(BackendProtocol):
+    """Routes BackendProtocol calls to the task-local active CoW overlay when set."""
+
+    def __init__(
+        self,
+        base: BackendProtocol,
+        active_var: contextvars.ContextVar[TransactionalOverlayBackend | None],
+    ) -> None:
+        self._base = base
+        self._active_var = active_var
+        self.virtual_mode = bool(getattr(base, "virtual_mode", True))
+
+    def _cur(self) -> BackendProtocol:
+        ov = self._active_var.get()
+        return ov if ov is not None else self._base
+
+    def ls(self, path: str = "/") -> Any:
+        return self._cur().ls(path)
+
+    async def als(self, path: str = "/") -> Any:
+        t = self._cur()
+        return await t.als(path) if callable(getattr(t, "als", None)) else await asyncio.to_thread(t.ls, path)
+
+    def read(self, file_path: str, offset: int = 0, limit: int = 2000) -> Any:
+        return self._cur().read(file_path, offset=offset, limit=limit)
+
+    async def aread(self, file_path: str, offset: int = 0, limit: int = 2000) -> Any:
+        t = self._cur()
+        return (
+            await t.aread(file_path, offset=offset, limit=limit)
+            if callable(getattr(t, "aread", None))
+            else await asyncio.to_thread(t.read, file_path, offset=offset, limit=limit)
+        )
+
+    def write(self, file_path: str, content: str) -> Any:
+        return self._cur().write(file_path, content)
+
+    async def awrite(self, file_path: str, content: str) -> Any:
+        t = self._cur()
+        return (
+            await t.awrite(file_path, content)
+            if callable(getattr(t, "awrite", None))
+            else await asyncio.to_thread(t.write, file_path, content)
+        )
+
+    def edit(self, file_path: str, old_string: str, new_string: str, replace_all: bool = False) -> Any:
+        return self._cur().edit(file_path, old_string, new_string, replace_all=replace_all)
+
+    async def aedit(
+        self, file_path: str, old_string: str, new_string: str, replace_all: bool = False
+    ) -> Any:
+        t = self._cur()
+        return (
+            await t.aedit(file_path, old_string, new_string, replace_all=replace_all)
+            if callable(getattr(t, "aedit", None))
+            else await asyncio.to_thread(t.edit, file_path, old_string, new_string, replace_all=replace_all)
+        )
+
+    def delete(self, file_path: str) -> Any:
+        return self._cur().delete(file_path)
+
+    async def adelete(self, file_path: str) -> Any:
+        t = self._cur()
+        return (
+            await t.adelete(file_path)
+            if callable(getattr(t, "adelete", None))
+            else await asyncio.to_thread(t.delete, file_path)
+        )
+
+    def grep(
+        self,
+        pattern: str,
+        path: str | None = None,
+        glob: str | None = None,
+        *,
+        max_count: int | None = None,
+        ignore_case: bool = False,
+    ) -> Any:
+        return self._cur().grep(pattern, path=path, glob=glob, max_count=max_count, ignore_case=ignore_case)
+
+    async def agrep(
+        self,
+        pattern: str,
+        path: str | None = None,
+        glob: str | None = None,
+        *,
+        max_count: int | None = None,
+        ignore_case: bool = False,
+    ) -> Any:
+        t = self._cur()
+        return (
+            await t.agrep(pattern, path=path, glob=glob, max_count=max_count, ignore_case=ignore_case)
+            if callable(getattr(t, "agrep", None))
+            else await asyncio.to_thread(
+                t.grep, pattern, path=path, glob=glob, max_count=max_count, ignore_case=ignore_case
+            )
+        )
+
+    def glob(self, pattern: str, path: str | None = None) -> Any:
+        return self._cur().glob(pattern, path=path)
+
+    async def aglob(self, pattern: str, path: str | None = None) -> Any:
+        t = self._cur()
+        return (
+            await t.aglob(pattern, path=path)
+            if callable(getattr(t, "aglob", None))
+            else await asyncio.to_thread(t.glob, pattern, path=path)
+        )
+
+    def upload_files(self, files: list[tuple[str, bytes]]) -> Any:
+        return self._cur().upload_files(files)
+
+    def download_files(self, paths: list[str]) -> Any:
+        return self._cur().download_files(paths)
+
+
+class _ScopedSubagentOverlay:
+    """Binds a forked CoW overlay into the subagent task ContextVar and resets on settle."""
+
+    def __init__(
+        self,
+        overlay: TransactionalOverlayBackend,
+        active_var: contextvars.ContextVar[TransactionalOverlayBackend | None],
+        token: contextvars.Token[TransactionalOverlayBackend | None],
+    ) -> None:
+        self._overlay = overlay
+        self._active_var = active_var
+        self._token = token
+        self._settled = False
+
+    def _reset(self) -> None:
+        if not self._settled:
+            self._settled = True
+            try:
+                self._active_var.reset(self._token)
+            except ValueError:
+                # Commit/rollback may be invoked from the coordinator task after child exits.
+                pass
+
+    def commit(self) -> CommitResult:
+        res = self._overlay.commit()
+        self._reset()
+        return res
+
+    def rollback(self) -> list[str]:
+        res = self._overlay.rollback()
+        self._reset()
+        return res
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._overlay, name)
+
+
+def _infer_model_name(model: Any) -> str | None:
+    for attr in ("model_name", "model"):
+        val = getattr(model, attr, None)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
+
 def _merge_runnable_config(
     base_config: RunnableConfig | None,
     strata_configurable: dict[str, Any],
@@ -690,9 +853,26 @@ def create_strata_agent(
     keep_tail_on_auto_fold: bool = True,
     fold_cache_hit_weight: float = 0.1,
     fold_write_weight: float = 1.25,
-    fold_account_for_tail_shift: bool = False,
+    fold_account_for_tail_shift: bool = True,
     subagent_max_output_tokens: int | None = 640,
     allow_nested_delegation: bool = False,
+    enable_continuous_dag: bool = True,
+    short_circuit_on_failure: bool = True,
+    max_concurrency: int | None = None,
+    priority_policy: Literal["critical_path", "out_degree", "depth", "fifo"] = "critical_path",
+    role_models: Mapping[str, BaseChatModel] | None = None,
+    role_model_names: Mapping[str, str] | None = None,
+    prompt_cache_key_prefix: str | None = None,
+    enable_one_turn_leaf_commit: bool = True,
+    use_structured_checkpoints: bool = True,
+    enable_adaptive_horizon: bool = False,
+    max_checkpoint_tokens: int = 90,
+    fold_safety_margin_ratio: float = 0.15,
+    fold_min_safety_margin_tokens: float = 120.0,
+    provider_or_model: str | None = None,
+    breakpoint_pinned_tier1: bool = True,
+    enable_transactions: bool = True,
+    commit_ledger: CommitLedger | None = None,
 ) -> CompiledStateGraph:
     """Create a STRATA-ReAct LangGraph agent compatible with ``deepagents``.
 
@@ -706,7 +886,80 @@ def create_strata_agent(
     - ``enable_fast_path``: Direct Turn-1 answer return with zero framing/fold overhead.
     """
     store = handle_store if handle_store is not None else make_handle_store_for_backend(backend)
-    dispatch_tools, direct_tool_list = _coerce_domain_tools(tools, backend)
+    tx_active_enabled = bool(enable_transactions and backend is not None)
+    shared_ledger = commit_ledger if commit_ledger is not None else CommitLedger()
+    active_overlay_var: contextvars.ContextVar[TransactionalOverlayBackend | None] = (
+        contextvars.ContextVar("strata_active_cow_overlay", default=None)
+    )
+    tx_stack_var: contextvars.ContextVar[
+        tuple[tuple[TransactionalOverlayBackend, contextvars.Token[TransactionalOverlayBackend | None]], ...]
+    ] = contextvars.ContextVar("strata_cow_tx_stack", default=())
+
+    effective_backend: BackendProtocol | None = (
+        _ContextVarBackendProxy(backend, active_overlay_var)
+        if tx_active_enabled and backend is not None
+        else backend
+    )
+    dispatch_tools, direct_tool_list = _coerce_domain_tools(tools, effective_backend)
+
+    def _on_tx_begin(plan: Any) -> None:
+        if not tx_active_enabled or backend is None:
+            return
+        parent_target = active_overlay_var.get() or backend
+        note = str(getattr(plan, "goal_note", "") or "wave")[:24]
+        wave_ov = TransactionalOverlayBackend(
+            parent_target,
+            ledger=shared_ledger,
+            label=f"eag:{note}",
+        )
+        tok = active_overlay_var.set(wave_ov)
+        tx_stack_var.set((*tx_stack_var.get(), (wave_ov, tok)))
+
+    def _pop_tx() -> TransactionalOverlayBackend | None:
+        stack = tx_stack_var.get()
+        if not stack:
+            return None
+        wave_ov, tok = stack[-1]
+        tx_stack_var.set(stack[:-1])
+        try:
+            active_overlay_var.reset(tok)
+        except ValueError:
+            pass
+        return wave_ov
+
+    def _on_tx_commit(plan: Any, report: Any) -> None:
+        wave_ov = _pop_tx()
+        if wave_ov is None:
+            return
+        cres = wave_ov.commit()
+        object.__setattr__(report, "_tx_commit_result", cres)
+        if not cres.ok:
+            wave_ov.rollback()
+            if report.tripped_guard is None:
+                first = cres.conflicts[0] if cres.conflicts else None
+                report.tripped_guard = {
+                    "node_id": first.path if first is not None else "commit",
+                    "guard": first.reason if first is not None else "commit_error",
+                    "on_fail": "abort_all",
+                    "reason": cres.error or "Overlay commit conflict",
+                    "preview": "",
+                }
+
+    def _on_tx_rollback(plan: Any, _info: Any) -> None:
+        wave_ov = _pop_tx()
+        if wave_ov is not None:
+            wave_ov.rollback()
+
+    def _subagent_overlay_factory(task_id: str) -> Any:
+        assert backend is not None
+        parent_target = active_overlay_var.get() or backend
+        ov = TransactionalOverlayBackend(
+            parent_target,
+            ledger=shared_ledger,
+            label=f"sub:{task_id}",
+        )
+        tok = active_overlay_var.set(ov)
+        return _ScopedSubagentOverlay(ov, active_overlay_var, tok)
 
     kernel_abi = KernelABI(tools=dispatch_tools)
     eag_executor = EAGExecutor(
@@ -719,6 +972,10 @@ def create_strata_agent(
         max_inline_chars=_MAX_INLINE_CHARS,
         inline_threshold_bytes=inline_threshold_bytes,
         wave_inline_budget_bytes=wave_inline_budget_bytes,
+        enable_transactions=tx_active_enabled,
+        on_tx_begin=_on_tx_begin if tx_active_enabled else None,
+        on_tx_commit=_on_tx_commit if tx_active_enabled else None,
+        on_tx_rollback=_on_tx_rollback if tx_active_enabled else None,
     )
 
     # Store full tool catalog outside user handle numbering so tool outputs start at $h1.
@@ -741,6 +998,8 @@ def create_strata_agent(
         constitution = system_prompt.strip() or "You are a helpful tool-using assistant."
         tool_sig_dir = ""
 
+    eff_provider_or_model = provider_or_model or _infer_model_name(model)
+
     def _new_context() -> StratifiedContextManager:
         return StratifiedContextManager(
             tool_signature_directory=tool_sig_dir,
@@ -755,6 +1014,15 @@ def create_strata_agent(
             fold_cache_hit_weight=fold_cache_hit_weight,
             fold_write_weight=fold_write_weight,
             fold_account_for_tail_shift=fold_account_for_tail_shift,
+            enable_adaptive_horizon=enable_adaptive_horizon,
+            use_structured_checkpoints=use_structured_checkpoints,
+            max_checkpoint_tokens=max_checkpoint_tokens,
+            fold_safety_margin_ratio=fold_safety_margin_ratio,
+            fold_min_safety_margin_tokens=fold_min_safety_margin_tokens,
+            max_turns=max_turns,
+            provider_or_model=eff_provider_or_model,
+            breakpoint_pinned_tier1=breakpoint_pinned_tier1,
+            handle_store=store,
         )
 
     runtime_box: dict[str, Any] = {
@@ -785,6 +1053,17 @@ def create_strata_agent(
         wave_inline_budget_bytes=wave_inline_budget_bytes,
         subagent_max_output_tokens=subagent_max_output_tokens,
         allow_nested_delegation=allow_nested_delegation,
+        enable_continuous_dag=enable_continuous_dag,
+        short_circuit_on_failure=short_circuit_on_failure,
+        max_concurrency=max_concurrency,
+        priority_policy=priority_policy,
+        role_models=role_models,
+        role_model_names=role_model_names,
+        prompt_cache_key_prefix=prompt_cache_key_prefix,
+        enable_one_turn_leaf_commit=enable_one_turn_leaf_commit,
+        catalog_store=catalog_store,
+        catalog_handle_id=_CATALOG_HANDLE_ID,
+        overlay_factory=_subagent_overlay_factory if tx_active_enabled else None,
     )
     runtime_box["subagent_pool"] = subagent_pool
 
@@ -891,6 +1170,13 @@ def create_strata_agent(
                     "enable_epoch_folding": enable_epoch_folding,
                     "enable_prefix_subagents": enable_prefix_subagents,
                     "enable_fast_path": enable_fast_path,
+                    "enable_continuous_dag": enable_continuous_dag,
+                    "short_circuit_on_failure": short_circuit_on_failure,
+                    "enable_one_turn_leaf_commit": enable_one_turn_leaf_commit,
+                    "fold_account_for_tail_shift": fold_account_for_tail_shift,
+                    "use_structured_checkpoints": use_structured_checkpoints,
+                    "enable_adaptive_horizon": enable_adaptive_horizon,
+                    "enable_transactions": tx_active_enabled,
                 },
             }
             init_messages = list(state.get("messages") or [])
@@ -1258,6 +1544,8 @@ def create_strata_agent(
     graph.strata_subagent_pool = subagent_pool
     graph.strata_todo_tracker = kernel_abi.todo_tracker
     graph.strata_trace_meta = runtime_box["meta"]
+    graph.strata_commit_ledger = shared_ledger
+    graph.strata_version = "0.5.0"
     graph.strata_ablation_flags = {
         "enable_handles": enable_handles,
         "enable_eag": enable_eag,
@@ -1265,6 +1553,13 @@ def create_strata_agent(
         "enable_epoch_folding": enable_epoch_folding,
         "enable_prefix_subagents": enable_prefix_subagents,
         "enable_fast_path": enable_fast_path,
+        "enable_continuous_dag": enable_continuous_dag,
+        "short_circuit_on_failure": short_circuit_on_failure,
+        "enable_one_turn_leaf_commit": enable_one_turn_leaf_commit,
+        "fold_account_for_tail_shift": fold_account_for_tail_shift,
+        "use_structured_checkpoints": use_structured_checkpoints,
+        "enable_adaptive_horizon": enable_adaptive_horizon,
+        "enable_transactions": tx_active_enabled,
     }
     return graph
 

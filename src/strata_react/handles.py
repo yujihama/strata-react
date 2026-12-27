@@ -8,13 +8,17 @@ diff handles in sub-millisecond time at zero token cost.
 
 from __future__ import annotations
 
+import ast
 import base64
+import contextvars
 import difflib
 import hashlib
 import json
+import math
+import operator
 import re
-from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from strata_react.types import HandleDigest
@@ -465,6 +469,602 @@ def _as_numeric(value: Any) -> float | None:
     return None
 
 
+MAX_DIAG_BYTES = 199  # strictly < 200 bytes UTF-8
+MAX_EXPR_CHARS = 2000
+MAX_AST_NODES = 256
+MAX_POW_EXPONENT = 1000
+MAX_SUM_ITEMS = 100_000
+
+_TEMPLATE_PLACEHOLDER_RE = re.compile(r"\{\{([^{}]+)\}\}")
+_VALID_VAR_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*$")
+_HANDLE_REF_PATH_RE = re.compile(
+    r"^\$([A-Za-z_][A-Za-z0-9_-]*)((?:\.[A-Za-z0-9_-]+|\[\d+\]|\[\*\])+)?$"
+)
+_ACTIVE_DIAG_SINK: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "_strata_dp_diag_sink",
+    default=None,
+)
+
+
+def clamp_utf8_bytes(text: str, max_bytes: int = MAX_DIAG_BYTES) -> str:
+    """Truncate *text* deterministically so ``len(out.encode('utf-8')) <= max_bytes``."""
+    clean = " ".join(text.split())
+    raw = clean.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return clean
+    suffix = "..."
+    budget = max(0, max_bytes - len(suffix))
+    clipped = raw[:budget].decode("utf-8", errors="ignore").rstrip()
+    out = f"{clipped}{suffix}" if clipped else suffix[:max_bytes]
+    while len(out.encode("utf-8")) > max_bytes and out:
+        if clipped:
+            clipped = clipped[:-1].rstrip()
+            out = f"{clipped}{suffix}" if clipped else suffix[:max_bytes]
+        else:
+            out = out[:-1]
+    return out
+
+
+def _collect_available_keys(data: Any, *, max_depth: int = 2, max_keys: int = 40) -> list[str]:
+    """Collect representative top-level and nested dotted keys from JSON-like payloads."""
+    keys: list[str] = []
+    seen: set[str] = set()
+
+    def _visit(obj: Any, prefix: str, depth: int) -> None:
+        if len(keys) >= max_keys or depth > max_depth:
+            return
+        if isinstance(obj, Mapping):
+            for k, v in obj.items():
+                sk = str(k)
+                if sk.startswith("__"):
+                    continue
+                full = f"{prefix}.{sk}" if prefix else sk
+                if full not in seen:
+                    seen.add(full)
+                    keys.append(full)
+                    if len(keys) >= max_keys:
+                        return
+                if depth < max_depth and isinstance(v, Mapping):
+                    _visit(v, full, depth + 1)
+        elif isinstance(obj, list):
+            for item in obj[:15]:
+                if isinstance(item, Mapping):
+                    _visit(item, prefix, depth)
+                if len(keys) >= max_keys:
+                    return
+
+    _visit(data, "", 1)
+    return keys
+
+
+def _norm_key_token(k: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", k.lower())
+
+
+def suggest_similar_keys(
+    target_key: str,
+    available_keys: Sequence[str],
+    *,
+    max_suggestions: int = 3,
+    cutoff: float = 0.5,
+) -> list[str]:
+    """Suggest closest keys using exact-normalized, substring, and difflib similarity."""
+    if not target_key or not available_keys:
+        return []
+    uniq = list(dict.fromkeys(str(k) for k in available_keys if k))
+    if not uniq:
+        return []
+
+    target_norm = _norm_key_token(target_key)
+    target_leaf = target_key.split(".")[-1]
+    target_leaf_norm = _norm_key_token(target_leaf)
+    ranked: list[str] = []
+
+    def _add(cand: str) -> None:
+        if cand not in ranked and cand != target_key:
+            ranked.append(cand)
+
+    for k in uniq:
+        kn = _norm_key_token(k)
+        kln = _norm_key_token(k.split(".")[-1])
+        if target_norm and (kn == target_norm or (target_leaf_norm and kln == target_leaf_norm)):
+            _add(k)
+
+    if target_leaf_norm and len(target_leaf_norm) >= 3:
+        for k in uniq:
+            kln = _norm_key_token(k.split(".")[-1])
+            if target_leaf_norm in kln or kln in target_leaf_norm:
+                _add(k)
+
+    for k in difflib.get_close_matches(target_key, uniq, n=max_suggestions, cutoff=cutoff):
+        _add(k)
+    leaf_matches = difflib.get_close_matches(
+        target_leaf.lower(),
+        [k.split(".")[-1].lower() for k in uniq],
+        n=max_suggestions,
+        cutoff=cutoff,
+    )
+    if leaf_matches:
+        leaf_set = set(leaf_matches)
+        for k in uniq:
+            if k.split(".")[-1].lower() in leaf_set:
+                _add(k)
+
+    return ranked[:max_suggestions]
+
+
+def format_fuzzy_key_hint(
+    missing_key: str,
+    available_keys: Sequence[str],
+    *,
+    context: str = "",
+) -> str:
+    """Format a strictly ``< 200``-byte UTF-8 diagnostic with fuzzy key suggestions."""
+    suggestions = suggest_similar_keys(missing_key, available_keys)
+    prefix = f"[{context}] " if context else ""
+    if suggestions:
+        msg = f"{prefix}Key '{missing_key}' missing; did you mean: {', '.join(suggestions)}?"
+    else:
+        shown = ", ".join(list(dict.fromkeys(available_keys))[:5]) or "(none)"
+        msg = f"{prefix}Key '{missing_key}' missing; keys: {shown}"
+    return clamp_utf8_bytes(msg, MAX_DIAG_BYTES)
+
+
+def _emit_diag(msg: str, fallback_list: list[str] | None = None) -> None:
+    clamped = clamp_utf8_bytes(msg, MAX_DIAG_BYTES)
+    sink = _ACTIVE_DIAG_SINK.get()
+    if sink is not None and clamped not in sink:
+        sink.append(clamped)
+    if fallback_list is not None and clamped not in fallback_list:
+        fallback_list.append(clamped)
+
+
+def _percentile_type7(sorted_vals: list[float], pct: float) -> float:
+    """Standard linear-interpolated Type-7 percentile (matches numpy.percentile)."""
+    n = len(sorted_vals)
+    if n == 0:
+        raise ValueError("Cannot compute percentile of empty sequence")
+    if n == 1:
+        return sorted_vals[0]
+    rank = (pct / 100.0) * (n - 1)
+    lo = math.floor(rank)
+    hi = math.ceil(rank)
+    if lo == hi:
+        return sorted_vals[lo]
+    return sorted_vals[lo] + (rank - lo) * (sorted_vals[hi] - sorted_vals[lo])
+
+
+def _is_real_number(x: Any) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _clean_num(val: float, all_int: bool) -> int | float:
+    if all_int and float(val).is_integer():
+        return int(val)
+    return round(val, 6)
+
+
+def _extract_numeric_series(values: Sequence[Any]) -> tuple[list[float], bool]:
+    nums: list[float] = []
+    all_int = True
+    for v in values:
+        num = _as_numeric(v)
+        if num is None or not math.isfinite(num):
+            continue
+        if isinstance(v, float) or (isinstance(v, str) and ("." in v or "e" in v.lower())):
+            all_int = False
+        nums.append(num)
+    return nums, all_int
+
+
+def _compute_agg_op(op: str, values: list[Any]) -> Any:
+    op_norm = op.strip().lower()
+    if op_norm == "count":
+        return len(values)
+
+    if op_norm == "unique":
+        unique_vals: list[Any] = []
+        seen: set[Any] = set()
+        for v in values:
+            key = _hashable_key(v)
+            if key not in seen:
+                seen.add(key)
+                unique_vals.append(v)
+        return unique_vals
+
+    if op_norm == "group_count":
+        counts: Counter[str] = Counter()
+        for v in values:
+            label = (
+                v
+                if isinstance(v, str)
+                else json.dumps(v, sort_keys=True, ensure_ascii=False, default=str)
+            )
+            counts[label] += 1
+        return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+    if op_norm in {"sum", "min", "max", "mean", "avg", "median", "p50", "p95", "p99", "stats"}:
+        nums, all_int = _extract_numeric_series(values)
+        if op_norm == "sum":
+            total = sum(nums)
+            return int(total) if all_int and float(total).is_integer() else round(total, 6)
+        if not nums:
+            return (
+                {
+                    "count": 0,
+                    "min": None,
+                    "max": None,
+                    "sum": 0,
+                    "mean": None,
+                    "p50": None,
+                    "p95": None,
+                    "p99": None,
+                }
+                if op_norm == "stats"
+                else None
+            )
+        s_nums = sorted(nums)
+        if op_norm == "min":
+            return _clean_num(s_nums[0], all_int)
+        if op_norm == "max":
+            return _clean_num(s_nums[-1], all_int)
+        if op_norm in {"mean", "avg"}:
+            return round(sum(s_nums) / len(s_nums), 6)
+        if op_norm in {"median", "p50"}:
+            return _clean_num(_percentile_type7(s_nums, 50.0), all_int)
+        if op_norm == "p95":
+            return round(_percentile_type7(s_nums, 95.0), 6)
+        if op_norm == "p99":
+            return round(_percentile_type7(s_nums, 99.0), 6)
+        total = sum(s_nums)
+        return {
+            "count": len(s_nums),
+            "min": _clean_num(s_nums[0], all_int),
+            "max": _clean_num(s_nums[-1], all_int),
+            "sum": int(total) if all_int and float(total).is_integer() else round(total, 6),
+            "mean": round(total / len(s_nums), 6),
+            "p50": _clean_num(_percentile_type7(s_nums, 50.0), all_int),
+            "p95": round(_percentile_type7(s_nums, 95.0), 6),
+            "p99": round(_percentile_type7(s_nums, 99.0), 6),
+        }
+
+    raise ValueError(
+        f"Unsupported dp.aggregate op {op!r}; expected one of: "
+        "count, sum, unique, group_count, min, max, mean, avg, median, p50, p95, p99, stats"
+    )
+
+
+def _sort_key_tuple(val: Any) -> tuple[int, Any]:
+    if val is None:
+        return (2, "")
+    num = _as_numeric(val)
+    if num is not None and math.isfinite(num):
+        return (0, num)
+    if isinstance(val, bool):
+        return (0, int(val))
+    return (1, str(val))
+
+
+def _filter_rows_with_diag(
+    data: Any,
+    where: Mapping[str, Any] | None,
+    *,
+    op_name: str,
+    fallback_diags: list[str] | None = None,
+) -> Any:
+    if not where:
+        return data
+    avail_keys = _collect_available_keys(data)
+    if isinstance(data, list):
+        dict_rows = [r for r in data if isinstance(r, Mapping)]
+        if dict_rows:
+            for k in where.keys():
+                if not any(_get_nested(r, k)[0] for r in dict_rows[:200]):
+                    _emit_diag(
+                        format_fuzzy_key_hint(k, avail_keys, context=op_name),
+                        fallback_diags,
+                    )
+        filtered = []
+        for row in data:
+            if not isinstance(row, Mapping):
+                continue
+            ok = True
+            for k, cond in where.items():
+                exists, val = _get_nested(row, k)
+                if not exists or not _matches_condition(val, cond):
+                    ok = False
+                    break
+            if ok:
+                filtered.append(row)
+        return filtered
+    if isinstance(data, Mapping):
+        for k in where.keys():
+            if not _get_nested(data, k)[0]:
+                _emit_diag(
+                    format_fuzzy_key_hint(k, avail_keys, context=op_name),
+                    fallback_diags,
+                )
+        ok = True
+        for k, cond in where.items():
+            exists, val = _get_nested(data, k)
+            if not exists or not _matches_condition(val, cond):
+                ok = False
+                break
+        return data if ok else {}
+    return []
+
+
+_SAFE_BINOPS: dict[type[ast.operator], Callable[[Any, Any], Any]] = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+_SAFE_UNARYOPS: dict[type[ast.unaryop], Callable[[Any], Any]] = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+    ast.Not: operator.not_,
+}
+_SAFE_CMPOPS: dict[type[ast.cmpop], Callable[[Any, Any], bool]] = {
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+    ast.In: lambda a, b: a in b,
+    ast.NotIn: lambda a, b: a not in b,
+}
+
+
+def _safe_sum(iterable: Any, start: Any = 0) -> Any:
+    if not isinstance(iterable, (list, tuple)):
+        raise ValueError("sum() only accepts list or tuple")
+    if len(iterable) > MAX_SUM_ITEMS:
+        raise ValueError(f"sum() input exceeds limit of {MAX_SUM_ITEMS}")
+    return sum(iterable, start)
+
+
+def _safe_round(number: Any, ndigits: int | None = None) -> Any:
+    if not _is_real_number(number):
+        raise ValueError("round() requires numeric value")
+    if ndigits is None:
+        return round(number)
+    if not isinstance(ndigits, int) or isinstance(ndigits, bool):
+        raise ValueError("round() ndigits must be int")
+    return round(number, ndigits)
+
+
+_SAFE_FUNCS: dict[str, Callable[..., Any]] = {
+    "abs": abs,
+    "round": _safe_round,
+    "min": min,
+    "max": max,
+    "sum": _safe_sum,
+    "len": len,
+    "int": int,
+    "float": float,
+    "floor": math.floor,
+    "ceil": math.ceil,
+}
+
+
+def safe_ast_eval(expr: str, variables: Mapping[str, Any] | None = None) -> Any:
+    """Evaluate *expr* strictly over whitelisted AST nodes (zero ``eval``/``exec``)."""
+    if not isinstance(expr, str) or not expr.strip():
+        raise ValueError("dp.compute expr must be a non-empty string")
+    if len(expr) > MAX_EXPR_CHARS:
+        raise ValueError(f"dp.compute expr exceeds max length {MAX_EXPR_CHARS}")
+
+    try:
+        tree = ast.parse(expr.strip(), mode="eval")
+    except SyntaxError as exc:
+        raise ValueError(f"Invalid expression syntax: {exc.msg}") from exc
+
+    node_count = sum(1 for _ in ast.walk(tree))
+    if node_count > MAX_AST_NODES:
+        raise ValueError(f"Expression AST exceeds max node count {MAX_AST_NODES}")
+
+    env = dict(variables or {})
+
+    def _eval(node: ast.AST) -> Any:
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant):
+            val = node.value
+            if val is None or isinstance(val, (int, float, bool, str)):
+                return val
+            raise ValueError(f"Disallowed constant type: {type(val).__name__}")
+        if isinstance(node, ast.Name):
+            if node.id.startswith("__"):
+                raise ValueError(f"Forbidden identifier: {node.id!r}")
+            if node.id in env:
+                return env[node.id]
+            raise KeyError(format_fuzzy_key_hint(node.id, list(env.keys()), context="dp.compute"))
+        if isinstance(node, ast.BinOp):
+            op_type = type(node.op)
+            fn = _SAFE_BINOPS.get(op_type)
+            if fn is None:
+                raise ValueError(f"Disallowed binary operator: {op_type.__name__}")
+            left = _eval(node.left)
+            right = _eval(node.right)
+            if op_type is ast.Add and isinstance(left, str) and isinstance(right, str):
+                if len(left) + len(right) > 4096:
+                    raise ValueError("String concatenation exceeds 4096 chars")
+                return left + right
+            if not (_is_real_number(left) and _is_real_number(right)):
+                raise ValueError(
+                    f"Binary operator {op_type.__name__} requires numeric operands, "
+                    f"got {type(left).__name__} and {type(right).__name__}"
+                )
+            if op_type is ast.Pow:
+                if abs(right) > MAX_POW_EXPONENT:
+                    raise ValueError(f"Exponent {right} exceeds safety limit {MAX_POW_EXPONENT}")
+                if abs(left) > 1e12 and right > 10:
+                    raise ValueError("Power base/exponent too large")
+            if op_type in (ast.Div, ast.FloorDiv, ast.Mod) and right == 0:
+                raise ZeroDivisionError("Division by zero in dp.compute")
+            res = fn(left, right)
+            if isinstance(res, float) and not math.isfinite(res):
+                raise ValueError("Non-finite float result in dp.compute")
+            return res
+        if isinstance(node, ast.UnaryOp):
+            fn = _SAFE_UNARYOPS.get(type(node.op))
+            if fn is None:
+                raise ValueError(f"Disallowed unary operator: {type(node.op).__name__}")
+            operand = _eval(node.operand)
+            if type(node.op) in (ast.UAdd, ast.USub) and not _is_real_number(operand):
+                raise ValueError("Unary +/- requires numeric operand")
+            return fn(operand)
+        if isinstance(node, ast.BoolOp):
+            if isinstance(node.op, ast.And):
+                result: Any = True
+                for v_node in node.values:
+                    result = _eval(v_node)
+                    if not result:
+                        return result
+                return result
+            if isinstance(node.op, ast.Or):
+                result = False
+                for v_node in node.values:
+                    result = _eval(v_node)
+                    if result:
+                        return result
+                return result
+            raise ValueError(f"Disallowed bool operator: {type(node.op).__name__}")
+        if isinstance(node, ast.Compare):
+            left = _eval(node.left)
+            for op_node, comp_node in zip(node.ops, node.comparators):
+                fn = _SAFE_CMPOPS.get(type(op_node))
+                if fn is None:
+                    raise ValueError(f"Disallowed comparison: {type(op_node).__name__}")
+                right = _eval(comp_node)
+                if not fn(left, right):
+                    return False
+                left = right
+            return True
+        if isinstance(node, ast.IfExp):
+            return _eval(node.body) if _eval(node.test) else _eval(node.orelse)
+        if isinstance(node, ast.Tuple):
+            return tuple(_eval(e) for e in node.elts)
+        if isinstance(node, ast.List):
+            return [_eval(e) for e in node.elts]
+        if isinstance(node, ast.Dict):
+            out: dict[Any, Any] = {}
+            for k_node, v_node in zip(node.keys, node.values):
+                if k_node is None:
+                    raise ValueError("Dict unpacking is disallowed in dp.compute")
+                out[_eval(k_node)] = _eval(v_node)
+            return out
+        if isinstance(node, ast.Subscript):
+            container = _eval(node.value)
+            if isinstance(node.slice, ast.Slice):
+                raise ValueError("Slice syntax disallowed in dp.compute")
+            idx = _eval(node.slice)
+            if isinstance(container, Mapping):
+                if isinstance(idx, str) and idx.startswith("_"):
+                    raise ValueError(f"Forbidden key access: {idx!r}")
+                if idx not in container:
+                    avail = [str(k) for k in container.keys() if not str(k).startswith("_")]
+                    raise KeyError(format_fuzzy_key_hint(str(idx), avail, context="dp.compute"))
+                return container[idx]
+            if isinstance(container, (list, tuple)) and isinstance(idx, int) and not isinstance(idx, bool):
+                return container[idx]
+            raise ValueError(f"Disallowed subscript on {type(container).__name__}")
+        if isinstance(node, ast.Attribute):
+            if node.attr.startswith("_"):
+                raise ValueError(f"Forbidden attribute access: {node.attr!r}")
+            target = _eval(node.value)
+            if type(target) is not dict:
+                raise ValueError(
+                    f"Attribute access '{node.attr}' disallowed on non-dict type {type(target).__name__}"
+                )
+            if node.attr not in target:
+                avail = [str(k) for k in target.keys() if not str(k).startswith("_")]
+                raise KeyError(format_fuzzy_key_hint(node.attr, avail, context="dp.compute"))
+            return target[node.attr]
+        if isinstance(node, ast.Call):
+            if not isinstance(node.func, ast.Name):
+                raise ValueError("Only direct whitelisted function calls are allowed")
+            fn_name = node.func.id
+            fn = _SAFE_FUNCS.get(fn_name)
+            if fn is None:
+                raise ValueError(f"Disallowed function call: {fn_name!r}")
+            if node.keywords and fn_name != "round":
+                raise ValueError(f"Keyword args disallowed for {fn_name!r}")
+            args = [_eval(a) for a in node.args]
+            kwargs = {kw.arg: _eval(kw.value) for kw in node.keywords if kw.arg is not None}
+            return fn(*args, **kwargs)
+        raise ValueError(f"Disallowed AST node: {type(node).__name__}")
+
+    return _eval(tree)
+
+
+def _extract_dotted_path_strict(
+    parsed: Any,
+    path_suffix: str,
+    *,
+    source_label: str,
+) -> tuple[bool, Any, str]:
+    """Traverse *path_suffix* strictly on Mapping/list containers (blocking ``__`` dunders)."""
+    tokens = _tokenize_path(path_suffix)
+    if not tokens:
+        return True, parsed, ""
+    for tok in tokens:
+        if isinstance(tok, str) and tok.startswith("__"):
+            return (
+                False,
+                None,
+                clamp_utf8_bytes(f"Forbidden dunder path segment '{tok}' in {source_label}"),
+            )
+
+    current: Any = parsed
+    for idx, tok in enumerate(tokens):
+        if tok == "*":
+            remaining = tokens[idx + 1 :]
+            if isinstance(current, list):
+                return True, [_extract_path(item, remaining) for item in current], ""
+            if isinstance(current, Mapping):
+                return True, [_extract_path(v, remaining) for v in current.values()], ""
+            return (
+                False,
+                None,
+                clamp_utf8_bytes(f"Wildcard '[*]' invalid on {type(current).__name__} in {source_label}"),
+            )
+        if isinstance(tok, int):
+            if isinstance(current, list) and 0 <= tok < len(current):
+                current = current[tok]
+                continue
+            if isinstance(current, Mapping) and str(tok) in current:
+                current = current[str(tok)]
+                continue
+            size = len(current) if hasattr(current, "__len__") else 0
+            return (
+                False,
+                None,
+                clamp_utf8_bytes(f"Index [{tok}] out of bounds in {source_label} (len={size})"),
+            )
+        if isinstance(current, Mapping):
+            if tok in current:
+                current = current[tok]
+                continue
+            avail = _collect_available_keys(current, max_depth=2, max_keys=30)
+            return False, None, format_fuzzy_key_hint(tok, avail, context=source_label)
+        if isinstance(current, list) and current and all(isinstance(x, Mapping) for x in current[:20]):
+            vals = [x[tok] for x in current if isinstance(x, Mapping) and tok in x]
+            if vals:
+                current = vals
+                continue
+            avail = _collect_available_keys(current, max_depth=2, max_keys=30)
+            return False, None, format_fuzzy_key_hint(tok, avail, context=source_label)
+        avail = _collect_available_keys(parsed, max_depth=2, max_keys=30)
+        return False, None, format_fuzzy_key_hint(tok, avail, context=source_label)
+    return True, current, ""
+
+
 class HandleStore:
     """Content-addressed out-of-context payload store with zero-token ``dp.*`` ops.
 
@@ -495,6 +1095,32 @@ class HandleStore:
         self._counter: int = 0
         self._unique_bytes_stored: int = 0
         self._total_bytes_ingested: int = 0
+        self._last_op_diagnostics: list[str] = []
+
+    def pop_last_diagnostics(self) -> list[str]:
+        """Return and clear bounded ``<200B`` fuzzy diagnostics from recent ``dp.*`` calls."""
+        out = list(self._last_op_diagnostics)
+        self._last_op_diagnostics.clear()
+        return out
+
+    def resolve_ref_value(self, value: Any) -> tuple[Any, str | None]:
+        """Resolve ``$hN`` or ``$hN.dotted.path`` directly against this store."""
+        if not isinstance(value, str):
+            return value, None
+        m = _HANDLE_REF_PATH_RE.match(value.strip())
+        if not m:
+            return value, None
+        ref_name, path_suffix = m.group(1), m.group(2)
+        if not self.has(ref_name):
+            return value, None
+        raw = self.get_raw(ref_name)
+        if not path_suffix:
+            return raw, value.strip()
+        parsed = _parse_json_or_jsonl(raw)
+        ok, val, err = _extract_dotted_path_strict(parsed, path_suffix, source_label=value.strip())
+        if not ok:
+            raise KeyError(err)
+        return val, value.strip()
 
     def clear(self) -> None:
         """Remove all in-memory handles, digests, hashes, and label aliases."""
@@ -873,38 +1499,38 @@ class HandleStore:
     ) -> Any:
         """Select JSON fields via dotted path, ``where`` predicates, and key projection."""
         data = _parse_json_or_jsonl(self.resolve_source(source))
+        orig_avail = _collect_available_keys(data)
         if path:
             tokens = _tokenize_path(path)
-            data = _extract_path(data, tokens)
+            extracted = _extract_path(data, tokens)
+            if extracted is None or extracted == []:
+                leaf = str(tokens[-1]) if tokens else path
+                if leaf != "*" and not leaf.isdigit():
+                    _emit_diag(
+                        format_fuzzy_key_hint(leaf, orig_avail, context="dp.json_select"),
+                        self._last_op_diagnostics,
+                    )
+            data = extracted
 
         if where:
-            if isinstance(data, list):
-                filtered = []
-                for row in data:
-                    if not isinstance(row, Mapping):
-                        continue
-                    ok = True
-                    for k, cond in where.items():
-                        exists, val = _get_nested(row, k)
-                        if not exists or not _matches_condition(val, cond):
-                            ok = False
-                            break
-                    if ok:
-                        filtered.append(row)
-                data = filtered
-            elif isinstance(data, Mapping):
-                ok = True
-                for k, cond in where.items():
-                    exists, val = _get_nested(data, k)
-                    if not exists or not _matches_condition(val, cond):
-                        ok = False
-                        break
-                data = data if ok else {}
-            else:
-                data = []
+            data = _filter_rows_with_diag(
+                data,
+                where,
+                op_name="dp.json_select",
+                fallback_diags=self._last_op_diagnostics,
+            )
 
         if keys:
+            avail_post = _collect_available_keys(data) or orig_avail
             if isinstance(data, list):
+                dict_rows = [r for r in data if isinstance(r, Mapping)]
+                if dict_rows:
+                    for k in keys:
+                        if not any(_get_nested(r, k)[0] for r in dict_rows[:200]):
+                            _emit_diag(
+                                format_fuzzy_key_hint(k, avail_post, context="dp.json_select"),
+                                self._last_op_diagnostics,
+                            )
                 projected = []
                 for row in data:
                     if isinstance(row, Mapping):
@@ -918,6 +1544,12 @@ class HandleStore:
                         projected.append(row)
                 data = projected
             elif isinstance(data, Mapping):
+                for k in keys:
+                    if not _get_nested(data, k)[0]:
+                        _emit_diag(
+                            format_fuzzy_key_hint(k, avail_post, context="dp.json_select"),
+                            self._last_op_diagnostics,
+                        )
                 out_map: dict[str, Any] = {}
                 for k in keys:
                     exists, val = _get_nested(data, k)
@@ -961,16 +1593,27 @@ class HandleStore:
         source: Any,
         op: str = "count",
         field: str | None = None,
+        group_by: str | None = None,
+        where: Mapping[str, Any] | None = None,
     ) -> Any:
-        """Compute ``count``, ``sum``, ``unique``, or ``group_count`` over *source*."""
+        """Aggregate *source* (count/sum/unique/group_count/min/max/mean/avg/median/p50/p95/p99/stats)."""
         raw = self.resolve_source(source)
         data = _parse_json_or_jsonl(raw)
+        orig_avail = _collect_available_keys(data)
+
+        if where:
+            data = _filter_rows_with_diag(
+                data,
+                where,
+                op_name="dp.aggregate",
+                fallback_diags=self._last_op_diagnostics,
+            )
 
         items: list[Any]
         if isinstance(data, list):
             items = data
         elif isinstance(data, Mapping):
-            items = [data] if field is not None else list(data.items())
+            items = [data] if (field is not None or group_by is not None) else list(data.items())
         elif isinstance(data, (bytes, bytearray, str)):
             items = _to_lines(data)
         elif data is None:
@@ -978,7 +1621,50 @@ class HandleStore:
         else:
             items = [data]
 
+        dict_items = [x for x in items if isinstance(x, Mapping)]
+
+        if group_by is not None:
+            if dict_items and not any(_get_nested(x, group_by)[0] for x in dict_items[:200]):
+                _emit_diag(
+                    format_fuzzy_key_hint(group_by, orig_avail, context="dp.aggregate"),
+                    self._last_op_diagnostics,
+                )
+            if (
+                field is not None
+                and dict_items
+                and not any(_get_nested(x, field)[0] for x in dict_items[:200])
+            ):
+                _emit_diag(
+                    format_fuzzy_key_hint(field, orig_avail, context="dp.aggregate"),
+                    self._last_op_diagnostics,
+                )
+            buckets: dict[str, list[Any]] = defaultdict(list)
+            for item in dict_items:
+                g_exists, g_val = _get_nested(item, group_by)
+                if not g_exists:
+                    continue
+                g_label = (
+                    g_val
+                    if isinstance(g_val, str)
+                    else json.dumps(g_val, sort_keys=True, ensure_ascii=False, default=str)
+                )
+                if field is not None:
+                    f_exists, f_val = _get_nested(item, field)
+                    if f_exists and f_val is not None:
+                        buckets[g_label].append(f_val)
+                else:
+                    buckets[g_label].append(item)
+            grouped = {k: _compute_agg_op(op, vals) for k, vals in buckets.items()}
+            if grouped and all(_is_real_number(v) for v in grouped.values()):
+                return dict(sorted(grouped.items(), key=lambda kv: (-kv[1], kv[0])))
+            return dict(sorted(grouped.items(), key=lambda kv: kv[0]))
+
         if field is not None:
+            if dict_items and not any(_get_nested(x, field)[0] for x in dict_items[:200]):
+                _emit_diag(
+                    format_fuzzy_key_hint(field, orig_avail, context="dp.aggregate"),
+                    self._last_op_diagnostics,
+                )
             extracted: list[Any] = []
             for item in items:
                 if isinstance(item, Mapping):
@@ -989,41 +1675,177 @@ class HandleStore:
         else:
             values = items
 
-        if op == "count":
-            return len(values)
+        return _compute_agg_op(op, values)
 
-        if op == "sum":
-            total = 0.0
-            all_int = True
-            for v in values:
-                num = _as_numeric(v)
-                if num is None:
-                    continue
-                if isinstance(v, float) or (isinstance(v, str) and "." in v):
-                    all_int = False
-                total += num
-            return int(total) if all_int else total
+    def dp_top_k(
+        self,
+        source: Any,
+        key: str | None = None,
+        k: int = 10,
+        reverse: bool = True,
+        where: Mapping[str, Any] | None = None,
+    ) -> Any:
+        """Return top-K entries from a dict (by value), list of dicts (by dotted key), or scalar list."""
+        k_lim = max(0, int(k))
+        data = _parse_json_or_jsonl(self.resolve_source(source))
+        orig_avail = _collect_available_keys(data)
+        if where:
+            data = _filter_rows_with_diag(
+                data,
+                where,
+                op_name="dp.top_k",
+                fallback_diags=self._last_op_diagnostics,
+            )
 
-        if op == "unique":
-            unique_vals: list[Any] = []
-            seen: set[Any] = set()
-            for v in values:
-                key = _hashable_key(v)
-                if key not in seen:
-                    seen.add(key)
-                    unique_vals.append(v)
-            return unique_vals
+        if isinstance(data, Mapping):
+            entries = list(data.items())
+            if key == "key":
+                entries.sort(key=lambda kv: _sort_key_tuple(kv[0]), reverse=reverse)
+            else:
+                entries.sort(
+                    key=lambda kv: (_sort_key_tuple(kv[1]), kv[0]),
+                    reverse=reverse,
+                )
+            return dict(entries[:k_lim])
 
-        if op == "group_count":
-            counts: Counter[str] = Counter()
-            for v in values:
-                label = v if isinstance(v, str) else json.dumps(v, sort_keys=True, ensure_ascii=False, default=str)
-                counts[label] += 1
-            return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+        if isinstance(data, list):
+            if key is not None:
+                dict_rows = [r for r in data if isinstance(r, Mapping)]
+                if dict_rows and not any(_get_nested(r, key)[0] for r in dict_rows[:200]):
+                    _emit_diag(
+                        format_fuzzy_key_hint(key, orig_avail, context="dp.top_k"),
+                        self._last_op_diagnostics,
+                    )
+                decorated = []
+                for idx, row in enumerate(data):
+                    if isinstance(row, Mapping):
+                        exists, val = _get_nested(row, key)
+                        sk = _sort_key_tuple(val if exists else None)
+                    else:
+                        sk = (2, "")
+                    decorated.append((sk, idx, row))
+                non_null = [d for d in decorated if d[0][0] != 2]
+                nulls = [d for d in decorated if d[0][0] == 2]
+                non_null.sort(key=lambda d: d[0], reverse=reverse)
+                return [d[2] for d in (non_null + nulls)[:k_lim]]
+            items = list(data)
+            items.sort(key=_sort_key_tuple, reverse=reverse)
+            return items[:k_lim]
 
-        raise ValueError(
-            f"Unsupported dp.aggregate op {op!r}; expected one of: count, sum, unique, group_count"
+        return data
+
+    def dp_sort_by(
+        self,
+        source: Any,
+        key: str | None = None,
+        reverse: bool = False,
+        limit: int | None = None,
+        where: Mapping[str, Any] | None = None,
+    ) -> Any:
+        """Sort dict entries, list of dicts by dotted *key*, or scalar lists."""
+        data = _parse_json_or_jsonl(self.resolve_source(source))
+        k_lim = (
+            len(data)
+            if (limit is None and isinstance(data, (list, Mapping)))
+            else (int(limit) if limit is not None else 10_000)
         )
+        return self.dp_top_k(data, key=key, k=k_lim, reverse=reverse, where=where)
+
+    def dp_compute(
+        self,
+        expr: str,
+        vars: Mapping[str, Any] | None = None,
+        round_digits: int | None = None,
+    ) -> Any:
+        """Safely evaluate *expr* via AST whitelisting (zero ``eval``/``exec``)."""
+        resolved_vars: dict[str, Any] = {}
+        if vars:
+            for name, val in vars.items():
+                if not isinstance(name, str) or name.startswith("__"):
+                    raise ValueError(f"Invalid variable name in dp.compute: {name!r}")
+                rval, _prov = self.resolve_ref_value(val)
+                resolved_vars[name] = rval
+        result = safe_ast_eval(expr, resolved_vars)
+        if round_digits is not None and isinstance(result, float):
+            result = round(result, int(round_digits))
+        return result
+
+    def dp_render_template(
+        self,
+        template: str,
+        vars: Mapping[str, Any] | None = None,
+        strict: bool = True,
+        max_chars: int = 2000,
+    ) -> dict[str, Any]:
+        """Render ``{{var}}`` template with provenance tracking (zero ``str.format``)."""
+        if not isinstance(template, str):
+            raise ValueError("dp.render_template template must be a string")
+        resolved_vars: dict[str, Any] = {}
+        sources: dict[str, str] = {}
+        if vars:
+            for name, val in vars.items():
+                rval, prov = self.resolve_ref_value(val)
+                resolved_vars[name] = rval
+                sources[name] = prov if prov is not None else f"literal:{name}"
+
+        provenance: dict[str, dict[str, Any]] = {}
+        missing: list[str] = []
+
+        def _replace(match: re.Match[str]) -> str:
+            token = match.group(1).strip()
+            if not _VALID_VAR_NAME_RE.match(token):
+                raise ValueError(f"Disallowed template placeholder '{{{{{token}}}}}'")
+            parts = token.split(".")
+            if any(p.startswith("_") for p in parts):
+                raise ValueError(f"Forbidden underscore segment in placeholder '{{{{{token}}}}}'")
+
+            if token in resolved_vars:
+                val = resolved_vars[token]
+                src = sources[token]
+            elif parts[0] in resolved_vars and len(parts) > 1:
+                exists, val = _get_nested(resolved_vars[parts[0]], ".".join(parts[1:]))
+                if not exists:
+                    missing.append(token)
+                    return match.group(0)
+                src = f"{sources[parts[0]]}.{'.'.join(parts[1:])}"
+            else:
+                missing.append(token)
+                return match.group(0)
+
+            if val is None and strict:
+                missing.append(f"{token}=None")
+                return match.group(0)
+
+            if isinstance(val, (dict, list)):
+                rendered_val = json.dumps(val, ensure_ascii=False, separators=(",", ":"), default=str)
+            elif isinstance(val, bool):
+                rendered_val = "true" if val else "false"
+            else:
+                rendered_val = str(val)
+
+            provenance[token] = {
+                "source": src,
+                "value": rendered_val[:80],
+                "grounded": True,
+            }
+            return rendered_val
+
+        rendered = _TEMPLATE_PLACEHOLDER_RE.sub(_replace, template)
+        if strict and missing:
+            hint = format_fuzzy_key_hint(
+                missing[0].split("=")[0],
+                list(resolved_vars.keys()),
+                context="dp.render_template",
+            )
+            raise ValueError(f"Unresolved/null placeholders {missing}. {hint}")
+        if len(rendered) > max_chars:
+            rendered = rendered[: max_chars - 3].rstrip() + "..."
+        return {
+            "text": rendered,
+            "grounded": len(missing) == 0,
+            "missing": missing,
+            "provenance": provenance,
+        }
 
     def dp_join(
         self,
@@ -1149,13 +1971,17 @@ class HandleStore:
         return "\n".join(diff_lines)
 
     def data_plane_ops(self) -> dict[str, Callable[..., Any]]:
-        """Return the built-in zero-token ``dp.*`` operator dispatch table."""
+        """Return the built-in zero-token ``dp.*`` v2 operator dispatch table."""
         return {
             "dp.filter_lines": self.dp_filter_lines,
             "dp.slice": self.dp_slice,
             "dp.json_select": self.dp_json_select,
             "dp.regex_extract": self.dp_regex_extract,
             "dp.aggregate": self.dp_aggregate,
+            "dp.top_k": self.dp_top_k,
+            "dp.sort_by": self.dp_sort_by,
+            "dp.compute": self.dp_compute,
+            "dp.render_template": self.dp_render_template,
             "dp.join": self.dp_join,
             "dp.diff": self.dp_diff,
         }

@@ -1,0 +1,21 @@
+{
+  "n_traces": 100,
+  "max_tokens_cl100k": 76,
+  "max_tokens_o200k": 76,
+  "all_under_90_cl100k": true,
+  "all_under_90_o200k": true,
+  "v04_epoch2_recall": {
+    "pinned_ids": 0.0,
+    "edits": 0.0,
+    "handle_schemas": 0.0,
+    "scalars": 1.0,
+    "tokens": 73.0
+  },
+  "v05_epoch2_recall": {
+    "pinned_ids": 1.0,
+    "edits": 1.0,
+    "handle_schemas": 1.0,
+    "scalars": 1.0,
+    "tokens": 76.0
+  }
+}

@@ -1,0 +1,197 @@
+{
+  "description": "SHA-256 digests before publication edits. Phase 1 baseline predates integration. See snapshot_v05.json for distributed files.",
+  "original_snapshot_v05": {
+    "version": "0.5.0",
+    "generated_at_utc": "2026-12-27T02:33:17Z",
+    "file_count": 28,
+    "total_bytes": 1240102,
+    "kernel_abi": {
+      "bytes": 2162,
+      "sha256": "7c7acbeb8013dfcf0ca86efc13c521292291ed567bcc2240aa6ee56b48294dbf"
+    },
+    "v04_snapshot_sha256": "36b3939f9710aec93210cdb29e7fbe2d8a79921fd4b9eb9e068ffdb6fd2aa150",
+    "files": {
+      "src/strata_react/__init__.py": {
+        "bytes": 2001,
+        "sha256": "f07a3a7dd0a6516934b8c7b9c99bfa9807fff0d52a8ba05baf7b487c0cb31309"
+      },
+      "src/strata_react/abi.py": {
+        "bytes": 28709,
+        "sha256": "7d6f967ee8db3f989c6bc0adf096174ac37d4f5f77cef36baa9082137c89b4a7"
+      },
+      "src/strata_react/agent.py": {
+        "bytes": 61546,
+        "sha256": "e0f69cdc08262ec768f9ef05e4b019a3bf800244439ea710cbd7f6ddd3aaeb49"
+      },
+      "src/strata_react/eag.py": {
+        "bytes": 43572,
+        "sha256": "766f652c5a963474b24cd582a21cc3579f0bcd5d1d89bd93c762dfe25a63127d"
+      },
+      "src/strata_react/epochs.py": {
+        "bytes": 59292,
+        "sha256": "0d83a0e8dcdf05c20945a1d3111bcee95b2f222490338828d2656010a70bb733"
+      },
+      "src/strata_react/handles.py": {
+        "bytes": 75677,
+        "sha256": "ef503218b3131616724d8a6b7d06665681e9254da5b319cfcb234361788b43ad"
+      },
+      "src/strata_react/middleware.py": {
+        "bytes": 26588,
+        "sha256": "a4893aefc4c0425766a585071174032d04abe1e50be9a130b643c07be11d273c"
+      },
+      "src/strata_react/physics.py": {
+        "bytes": 63443,
+        "sha256": "4836a162759da828c06891619446f0b998b816b9c56514b5315cf5bd6cca1074"
+      },
+      "src/strata_react/swarm_runtime.py": {
+        "bytes": 108093,
+        "sha256": "2f45c3dcf8180fa281dbd6b55254516791b97f58b180413e6a5e112658d7506d"
+      },
+      "src/strata_react/transactional.py": {
+        "bytes": 70878,
+        "sha256": "86eeedbe6f165dd2262ff3208644a41677b623837336f45376f789fa46ee7186"
+      },
+      "src/strata_react/types.py": {
+        "bytes": 4432,
+        "sha256": "0dc9e6c237ae469734f10accde767851ba8bc7a9ebc46b9ae89de76dc6417e94"
+      },
+      "tests/test_abi_and_epochs.py": {
+        "bytes": 42947,
+        "sha256": "2430763783b046879f4a8529c538e68fe5af22793f8422bfbb89e022a4fa9156"
+      },
+      "tests/test_handles_and_eag.py": {
+        "bytes": 48311,
+        "sha256": "1acd495315c7118ce3433451b4ba62c686ccc101ec9f16ba43bf406767fa4f89"
+      },
+      "tests/test_multi_agent_and_integration.py": {
+        "bytes": 90275,
+        "sha256": "0e3122dd29d108805c4c953a031f3ddbc3f3bd28038399bd537f9808049f046f"
+      },
+      "tests/test_physics.py": {
+        "bytes": 31132,
+        "sha256": "d6188a94eef17ddbda874a0f2657795dc9dfd4bb173ea70fb9d53de6a676e38c"
+      },
+      "tests/test_v05_dataplane_eag.py": {
+        "bytes": 9710,
+        "sha256": "bf9400a60ffac3646488136435a2f6e3a883f9d3d6fbd5a1f5a1bec6536f05da"
+      },
+      "tests/test_v05_folding_middleware.py": {
+        "bytes": 13621,
+        "sha256": "ea242d68919c797b3a965b7aeda9971aa82cb12007e9c048bfb529722a5c1e0f"
+      },
+      "tests/test_v05_integration.py": {
+        "bytes": 13575,
+        "sha256": "ddf32ef07d16af4cbcb0bf698aaa8c1b7b77a71c7330d210615ba7d72754c3bb"
+      },
+      "tests/test_v05_swarm_dag.py": {
+        "bytes": 19437,
+        "sha256": "06214b9d96148dce58d3de59829d14c4dfa7a803bca89d3f88051e1db5ce4819"
+      },
+      "tests/test_v05_transactional_cow.py": {
+        "bytes": 17201,
+        "sha256": "98f97e2c42286fa39f306ade442294af1dc1f9fc8237af539944e170564ba23b"
+      },
+      "benchmarks/workloads_v05.py": {
+        "bytes": 38477,
+        "sha256": "e0472698e89703a63440bba07e38d5d787a3ff1314b21820934a12f56e7902a3"
+      },
+      "benchmarks/run_v05_challenging_suite.py": {
+        "bytes": 29970,
+        "sha256": "9a02501b58294444c54a9b449bc09c06c898e84ffeca1b3856998380f57d50e5"
+      },
+      "docs/10_strata_v05_challenging_experiments_and_generalization.md": {
+        "bytes": 27464,
+        "sha256": "3e64fde0e46419783908ae57f69cafded566b17c8709867871148637825fd825"
+      },
+      "README.md": {
+        "bytes": 14385,
+        "sha256": "853059c07f73c6007de1b8f0d8be503ec2d723befbac7df9b0caf4974c22eee0"
+      },
+      "pyproject.toml": {
+        "bytes": 483,
+        "sha256": "31e4419ef7278a8c15bebb3a5b487cf214a528f46d6d366c8994e95fec225c65"
+      },
+      "uv.lock": {
+        "bytes": 141280,
+        "sha256": "f76c7758bb1e78fee92e79ac89f41558646858d6af07e2fff470fa3334a42338"
+      },
+      "benchmarks/results/live_v05_comparison.csv": {
+        "bytes": 5777,
+        "sha256": "a2c31bf452307c395a0ad77c98330b67e76dde96a3099c46c4e654e89c9ecfc3"
+      },
+      "benchmarks/results/live_v05_summary.json": {
+        "bytes": 151826,
+        "sha256": "5f2947b082cd8a54895f01415bc99d081de5bc20f28a687484b8cfde4caae83b"
+      }
+    }
+  },
+  "original_experiments": {
+    "experiments_v05/audit/audit_track1.py": "5ae034ed345aad2c194da598286b94ce34e37df02688808cd948818ca67a1f4a",
+    "experiments_v05/audit/audit_track2.py": "542c12c700197e59e176f80f29e941e59b304e1a4ff93525a1b2b4d03b615a7e",
+    "experiments_v05/audit/audit_track3.py": "98203c4e9239daa78bf7c34505ac6730772b246fda2fa5272deb5f7be9890127",
+    "experiments_v05/audit/audit_track4.py": "85b8004ebc53565c318d3474ae13939e3cafa98e97e5a3c39a979219962a40d8",
+    "experiments_v05/audit/baseline_hashes.json": "426878735ca7b14d77f1efd8a34755871865c84056d449c8249e2ec617e5388e",
+    "experiments_v05/audit/PHASE1_AUDIT_SUMMARY.md": "bd16c97b9b89d2f8cdc8f5ad59c936e003832452597c57f58f80bac2d2f8ddcd",
+    "experiments_v05/audit/track3_audit.json": "423a9a857cacd9e385563b33e531462935926901513dbed35c31a440f9247ad7",
+    "experiments_v05/track1_dag_runtime/__init__.py": "814435d329eb013b06acd6730e212615b74fecb056747ea660be09bfdc4fec78",
+    "experiments_v05/track1_dag_runtime/ANALYSIS.md": "a345918e5d96a4036b9ec06de757a4dbae49ec491184deaf8bda43411ae4cf81",
+    "experiments_v05/track1_dag_runtime/incident_task.py": "83ac5ec75333590d654e54256b322c39777414baf0b3b2f39567ed41d9283677",
+    "experiments_v05/track1_dag_runtime/live_raw.jsonl": "c4ebd9c173af7e09e1b9bd769481296e7c6a2e4b29b8985e41a95625972d1b73",
+    "experiments_v05/track1_dag_runtime/live_summary.csv": "d66f766bf7aa93c99785b9ee7338e42543de55dd33e4cc72e9502ba0c8d73349",
+    "experiments_v05/track1_dag_runtime/live_summary.json": "2fe3796550502e06c818ab226b1fdecbb13ff5e281b9c5950ac60867ef957bb0",
+    "experiments_v05/track1_dag_runtime/run_live_dag_experiment.py": "2d70219dcc87331ed185546d0341a10c421758b5feb9344725f80df96d69d5e3",
+    "experiments_v05/track1_dag_runtime/run_stress_benchmarks.py": "d33311b8c7725f5401442d616568ffba3cb03675e17a6beacfb4a6f508ba78fd",
+    "experiments_v05/track1_dag_runtime/scheduler.py": "9e8167f6fa73025a2a78349254a132e560f5dacbb807b8ec2d770963db8214b6",
+    "experiments_v05/track1_dag_runtime/stats.py": "af6245c874ab961dc03cff5358aae6885688ec2c661de0cc06e05ae75a0891ec",
+    "experiments_v05/track1_dag_runtime/stress_raw.jsonl": "7fa65b0298aec4cbdae6563f60d83c0172ab1f955a3b869bb6bedd23dc9d950b",
+    "experiments_v05/track1_dag_runtime/stress_summary.csv": "97a78683f7b6ab37f9b3f8b492ccff0a3a52473aa0bf849fd0ebba002a9686f3",
+    "experiments_v05/track1_dag_runtime/stress_summary.json": "3cf3b352f432e323e451849199c52a2616f5a05180669d57adcf223c18d6e6e2",
+    "experiments_v05/track1_dag_runtime/test_dag_runtime.py": "24f95509a482e69e5870a3ab5cc3774e99e9fac5ecffd1c22cbea7432b66dbf1",
+    "experiments_v05/track2_dataplane_eag/ANALYSIS.md": "347dd6dee0b7afd690e36cd6f6cfaeb8b6126293024da489db0df6ac1cfb2854",
+    "experiments_v05/track2_dataplane_eag/dataplane_v2.py": "e9f7c8b476a12c0c8a1bc80a891e2cb8cd37d9a42fdfe4f866f2bf8058cedea8",
+    "experiments_v05/track2_dataplane_eag/leaf_commit.py": "e804bcc60ed02b77c4bd33ad2169aca31879bd1b0e5e0cd08291cda14eb5c12e",
+    "experiments_v05/track2_dataplane_eag/live_comparison.csv": "a7d1277fb59824ef9334e8967be95c291b07671a022ef5001ed5b017c83cf395",
+    "experiments_v05/track2_dataplane_eag/live_followup_raw.jsonl": "d94fd4fafa1541521225a2884d8dbd862b31d7338e8917fffc7993691544fed6",
+    "experiments_v05/track2_dataplane_eag/live_followup_summary.json": "23b8a0abdd6bd8d05c8f5fa595d52234dcf7ccd887ba9e75005e9d63c106779a",
+    "experiments_v05/track2_dataplane_eag/live_raw.jsonl": "ac26e6551bc6e9fc8f16d9242fb24d3385d4d6c1232e84aad9835cf1cf63cc4f",
+    "experiments_v05/track2_dataplane_eag/live_summary.json": "db865e6ee54081dda4e6a5943bc272c2423592411b30d8a7192bd7f10fc9af98",
+    "experiments_v05/track2_dataplane_eag/offline_comparison.csv": "eebb0e3e4dd0007382dfbb6cbeed2696c6dd2d5f5a33e664bb287220c9b74519",
+    "experiments_v05/track2_dataplane_eag/offline_raw.jsonl": "94c7cbc2c959a485be17b4a3297b3069c63c10abcaf7bfb4687faca4fe1dca4e",
+    "experiments_v05/track2_dataplane_eag/offline_summary.json": "995762cd82522bf84645d0982a836762e4e2bd59884b914bfd7948db738ef72b",
+    "experiments_v05/track2_dataplane_eag/run_live_experiments.py": "02920291a9c89d35dd6fc7703bacba182053ca50da931fc552655637752820cf",
+    "experiments_v05/track2_dataplane_eag/run_live_followup.py": "49cc4e7c6e3fa84d6aa03656a407b3a8fb3da76a0522699ea87fde1095602404",
+    "experiments_v05/track2_dataplane_eag/run_offline_benchmarks.py": "0c847eeb0efac7eba63dc03e3436b0b10f23c86323b771d7d3752c4edb3d1522",
+    "experiments_v05/track2_dataplane_eag/stats_utils.py": "72c82a8e61290f4dca839a4cd27f082883fca08f7754f11a567e7027b002303f",
+    "experiments_v05/track2_dataplane_eag/workloads_v05.py": "efae7f497ed9bcd1d0a3b8875d3a4a0aa1fc50bf714f72fa991059d24fb125fc",
+    "experiments_v05/track3_folding_physics/adaptive_folding.py": "3a315e8412d68424d7fd329e754436218d73f9e379301f3af0de4af7b986734e",
+    "experiments_v05/track3_folding_physics/ANALYSIS.md": "e20198fd8aac31713be059a17a01b5e930792f3b992f44baec6b16ffa97550dd",
+    "experiments_v05/track3_folding_physics/checkpoint_recall.json": "bf0460c5f8b42876a3b6724de940209142c9600bdcf6ae62683aeab6cd615eba",
+    "experiments_v05/track3_folding_physics/live_track3_comparison.csv": "bdfec6d4bf68f6a56389c70ea2a1299a6709c273311d9e4c4925747599826e95",
+    "experiments_v05/track3_folding_physics/live_track3_raw.jsonl": "f0188f0ea1d82c623b7d0b9b7e462790a8ecd35e4dc104d0b7823ab4482cfeef",
+    "experiments_v05/track3_folding_physics/live_track3_summary.json": "ca449a62446e448686472c3b165f50b4294981a11eefda7ab657a204da277db1",
+    "experiments_v05/track3_folding_physics/run_live_track3.py": "285ca04917c24ab6a1814fa90ddf19fcc75c4495cc4342565376c4620bbbbda1",
+    "experiments_v05/track3_folding_physics/sim_2400.py": "4a414104208f2b22e8d46dbe5199b71de7a0dd34faf398df325a617a2833d4fd",
+    "experiments_v05/track3_folding_physics/sim_2400_summary.csv": "51f1cad149e3b5895f3bc8f92998eedd125929709a503e25d000a08295d21d74",
+    "experiments_v05/track3_folding_physics/sim_2400_summary.json": "83a6ba930e65286e11c42d51c7b0457630c166ebcaa1cd280ddd396787c0696c",
+    "experiments_v05/track3_folding_physics/sim_2400_traces.jsonl": "744017d1e085ae91cba49b8721c9d83de4c9e14fec2b92aa1244d9555d452793",
+    "experiments_v05/track3_folding_physics/test_track3_unit.py": "d4179ec0f1efbc578e8e512ae3282b9fff35f47589344ca19ad87939aa22986b",
+    "experiments_v05/track4_cow_hedging/analyze.py": "d8e46bc27bfd7ab68bd434eb732c6be8c3f80de91e8d90d832ebcf383e37030a",
+    "experiments_v05/track4_cow_hedging/data/live_main.jsonl": "65874a111328f81fff0f9b72b0b7580a158e3fba5c82e267063f174cfc2e50be",
+    "experiments_v05/track4_cow_hedging/data/live_pilot.jsonl": "c30c60f4e5ec533e61a68e3e01d6e95262145212bfc62bc7376257aa394b7aea",
+    "experiments_v05/track4_cow_hedging/data/sim_real_safety.json": "276bc78a5092c977a0aa551c14efd9e1797c8961b6a2446b64277b8e8c6b8167",
+    "experiments_v05/track4_cow_hedging/data/sim_s1_raw.jsonl": "bd701d98f162afd593dbe96b3e21a426f53e89ef56e5b21b5322ef40da53deec",
+    "experiments_v05/track4_cow_hedging/data/sim_s2_raw.jsonl": "754636535f2ddfe06937fb448467200d89740d9e13086324b04cc23dfa9a7589",
+    "experiments_v05/track4_cow_hedging/data/sim_s3_raw.jsonl": "57f8683ed8b261dca7e0dcdaeab744d9519d55ab8298246244d0b9f523340659",
+    "experiments_v05/track4_cow_hedging/data/sim_s3_sweep.json": "dd853fc26bb864a4a4b370640019a0aa27358e6d1b93a276cf9933554a8089a8",
+    "experiments_v05/track4_cow_hedging/data/sim_summary.json": "2c104f19af0f0a268aa49818f7a22f5c436f666ffc895615009da0ac374410cc",
+    "experiments_v05/track4_cow_hedging/data/summary.csv": "a74f2cd38ec1328ba84e14f1ed7eda929a4ef03bc9192350461a0c4b38b223d5",
+    "experiments_v05/track4_cow_hedging/data/summary.json": "20e2b60cdcddc0d85ae407d53d10c075eac900be2e9e1711ac172421221795ef",
+    "experiments_v05/track4_cow_hedging/live_eval.py": "6ab1b3834668c0d6d69de1f6492e73c92504d8bc49118cc09048533577ff696b",
+    "experiments_v05/track4_cow_hedging/overlay.py": "4e2b82d474ff15cda52a7919707df5a7597159e872a37d92d935cef2070c1af1",
+    "experiments_v05/track4_cow_hedging/REPORT.md": "6bb1ded72085457026d8fd35296d6a337f358e3348eb275235bc83531235a2ea",
+    "experiments_v05/track4_cow_hedging/sim_experiments.py": "50cfef21acfe6d9f60778392cde5ade67fee4d1d756839851f11a44ab60ce982",
+    "experiments_v05/track4_cow_hedging/stats_utils.py": "93c8878bed6d908fee40770e91b2657cc789db8552b2de4152b5925f31730bb8",
+    "experiments_v05/track4_cow_hedging/test_overlay.py": "9391e54d265e0ee39197365e904b92093d673f46577e31b02e5d1457a697ed3a",
+    "experiments_v05/track4_cow_hedging/workloads.py": "9103452bd73146ee11e56ba910126f108d06b4df5ce6dfd38ca32da56650446b"
+  }
+}

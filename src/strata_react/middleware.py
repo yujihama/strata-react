@@ -32,8 +32,20 @@ from pydantic import BaseModel, Field
 
 from strata_react.agent import make_handle_store_for_backend
 from strata_react.eag import EAGExecutor
-from strata_react.epochs import count_tokens, strip_bound_reasoning_blocks
+from strata_react.epochs import (
+    DEFAULT_MAX_CHECKPOINT_TOKENS,
+    StructuredCheckpointResult,
+    build_structured_checkpoint,
+    count_tokens,
+    strip_bound_reasoning_blocks,
+)
 from strata_react.handles import HandleStore, looks_like_error
+from strata_react.physics import (
+    FoldingProviderEconomics,
+    infer_observable_phase,
+    resolve_provider_economics,
+    should_fold_epoch_adaptive,
+)
 from strata_react.swarm_runtime import parse_eag_plan, render_eag_observation
 
 _CHECKPOINT_PREFIX = "[STRATA EPOCH CHECKPOINT"
@@ -181,9 +193,18 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         enable_epoch_folding: bool = True,
         min_tier2_tokens_for_auto_fold: int = 4500,
         min_turns_between_folds: int = 4,
-        keep_tail_messages: int = 6,
+        keep_tail_messages: int = 2,
         encoding_name: str = "cl100k_base",
         offload_subagent_outputs: bool = False,
+        provider_or_model: FoldingProviderEconomics | str | None = None,
+        expected_remaining_turns: int = 6,
+        enable_adaptive_horizon: bool = False,
+        max_turns: int = 30,
+        max_checkpoint_tokens: int = DEFAULT_MAX_CHECKPOINT_TOKENS,
+        safety_margin_ratio: float = 0.15,
+        min_safety_margin_tokens: float = 120.0,
+        min_droppable_tokens: int = 800,
+        breakpoint_pinned_tier1: bool = False,
     ) -> None:
         self._explicit_handle_store = handle_store is not None
         self.handle_store: HandleStore = handle_store if handle_store is not None else HandleStore()
@@ -197,6 +218,28 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         self.keep_tail_messages = max(2, int(keep_tail_messages))
         self.encoding_name = encoding_name
         self.offload_subagent_outputs = bool(offload_subagent_outputs)
+        self.provider_or_model = provider_or_model
+        self.expected_remaining_turns = max(1, int(expected_remaining_turns))
+        self.enable_adaptive_horizon = bool(enable_adaptive_horizon)
+        self.max_turns = max(1, int(max_turns))
+        self.max_checkpoint_tokens = max(24, int(max_checkpoint_tokens))
+        self.safety_margin_ratio = float(safety_margin_ratio)
+        self.min_safety_margin_tokens = float(min_safety_margin_tokens)
+        self.min_droppable_tokens = max(64, int(min_droppable_tokens))
+        self.breakpoint_pinned_tier1 = bool(breakpoint_pinned_tier1)
+
+        # Persistent append-only epoch tape across `wrap_model_call` invocations
+        # (fixes v0.4 stateless re-folding cache thrash).
+        self._epochs: list[tuple[int, HumanMessage]] = []
+        self._last_msg_count: int = 0
+        self._anchor_fingerprint: str = ""
+        self._last_fold_ai_count: int = 0
+        self._carry_ids: list[str] = []
+        self._carry_edits: list[str] = []
+        self._carry_handles: list[str] = []
+        self._carry_scalars: list[str] = []
+        self.fold_decisions: list[dict[str, Any]] = []
+        self.committed_checkpoints: list[StructuredCheckpointResult] = []
 
         self._dp_executor = self._build_dp_executor()
         self.tools: list[BaseTool] = (
@@ -217,8 +260,22 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
             wave_inline_budget_bytes=12288,
         )
 
+    def reset_run_state(self) -> None:
+        """Reset committed append-only epoch tape and fold telemetry for a new run."""
+        self._epochs.clear()
+        self._last_msg_count = 0
+        self._anchor_fingerprint = ""
+        self._last_fold_ai_count = 0
+        self._carry_ids.clear()
+        self._carry_edits.clear()
+        self._carry_handles.clear()
+        self._carry_scalars.clear()
+        self.fold_decisions.clear()
+        self.committed_checkpoints.clear()
+
     def reset_stats(self) -> None:
-        """Reset all runtime telemetry counters to zero."""
+        """Reset all runtime telemetry counters and persistent epoch tape."""
+        self.reset_run_state()
         self.stats = {
             "offloaded_tool_calls": 0,
             "raw_bytes_offloaded": 0,
@@ -357,17 +414,17 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         result = await handler(request)
         return self._maybe_offload_tool_message(tool_name, result)
 
-    def _maybe_fold_messages(self, messages: Sequence[BaseMessage]) -> list[BaseMessage] | None:
-        if not self.enable_epoch_folding or len(messages) <= self.keep_tail_messages:
-            return None
+    def _resolve_economics_for_request(self, model: Any | None) -> FoldingProviderEconomics:
+        if self.provider_or_model is not None:
+            return resolve_provider_economics(self.provider_or_model)
+        if model is not None:
+            model_id = str(getattr(model, "model", None) or getattr(model, "model_name", None) or "")
+            if model_id:
+                return resolve_provider_economics(model_id, default="uncached")
+            return resolve_provider_economics("uncached")
+        return resolve_provider_economics("anthropic_sonnet")
 
-        total_tokens = sum(
-            count_tokens(_serialize_message_for_count(m), self.encoding_name) for m in messages
-        )
-        if total_tokens < self.min_tier2_tokens_for_auto_fold:
-            return None
-
-        # Locate the pinned initial user HumanMessage (never folded or truncated).
+    def _sync_run_boundary(self, messages: Sequence[BaseMessage]) -> int:
         anchor_idx = next(
             (
                 idx
@@ -376,61 +433,174 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
             ),
             -1,
         )
-        prefix_end = anchor_idx + 1
-
-        # Keep existing append-only checkpoints immediately after the pinned prompt.
-        fold_start = prefix_end
-        prior_checkpoints = 0
-        while fold_start < len(messages) and _is_checkpoint_message(messages[fold_start]):
-            prior_checkpoints += 1
-            fold_start += 1
-
-        ai_turns_since_fold = sum(
-            1 for msg in messages[fold_start:] if isinstance(msg, AIMessage)
+        anchor_fp = (
+            _extract_plain_text(messages[anchor_idx].content)[:160]
+            if anchor_idx >= 0
+            else ""
         )
-        if ai_turns_since_fold < self.min_turns_between_folds:
+        if self._last_msg_count > 0 and (
+            len(messages) < self._last_msg_count or anchor_fp != self._anchor_fingerprint
+        ):
+            self.reset_run_state()
+        self._last_msg_count = len(messages)
+        self._anchor_fingerprint = anchor_fp
+        return anchor_idx
+
+    def _maybe_fold_messages(
+        self,
+        messages: Sequence[BaseMessage],
+        *,
+        model: Any | None = None,
+    ) -> list[BaseMessage] | None:
+        if not self.enable_epoch_folding or not messages:
             return None
+
+        anchor_idx = self._sync_run_boundary(messages)
+        prefix_end = anchor_idx + 1
+        total_ai_turns = sum(1 for msg in messages if isinstance(msg, AIMessage))
+        turn = max(1, total_ai_turns + 1)
+
+        prior_cp_msgs = [cp for _, cp in self._epochs]
+        fold_start = self._epochs[-1][0] if self._epochs else prefix_end
+        if fold_start > len(messages):
+            self.reset_run_state()
+            fold_start = prefix_end
+            prior_cp_msgs = []
+
+        def _assemble_with_committed() -> list[BaseMessage] | None:
+            if not prior_cp_msgs:
+                return None
+            surviving = [strip_bound_reasoning_blocks(m) for m in messages[fold_start:]]
+            return [*messages[:prefix_end], *prior_cp_msgs, *surviving]
+
+        # Exclude surviving-tail AI turns from cooldown (fixes v0.4 back-to-back fold cascade).
+        ai_turns_since_fold = total_ai_turns - self._last_fold_ai_count
+        if ai_turns_since_fold < self.min_turns_between_folds:
+            return _assemble_with_committed()
 
         tail_start = max(fold_start, len(messages) - self.keep_tail_messages)
         # Never split a ToolMessage away from its preceding AIMessage(tool_calls=...).
         while tail_start > fold_start and isinstance(messages[tail_start], ToolMessage):
             tail_start -= 1
         if tail_start <= fold_start:
-            return None
+            return _assemble_with_committed()
 
         older_slice = messages[fold_start:tail_start]
-        seen_h: set[str] = set()
-        handles: list[str] = []
-        facts: list[str] = []
-        for msg in older_slice:
-            text = _extract_plain_text(msg.content)
-            for match in _HANDLE_ID_RE.findall(text):
-                if match not in seen_h:
-                    seen_h.add(match)
-                    handles.append(match)
-        for msg in reversed(older_slice):
-            if isinstance(msg, (AIMessage, ToolMessage)):
-                snippet = _normalize_oneline(_extract_plain_text(msg.content))
-                if snippet:
-                    if len(snippet) > 64:
-                        snippet = snippet[:61].rstrip() + "..."
-                    facts.append(snippet)
-            if len(facts) >= 3:
-                break
-        facts.reverse()
-
-        epoch_id = prior_checkpoints + 1
-        handles_str = ",".join(handles[:10]) if handles else "none"
-        facts_str = "; ".join(facts) if facts else "none"
-        checkpoint_msg = HumanMessage(
-            content=(
-                f"{_CHECKPOINT_PREFIX} {epoch_id}] folded={len(older_slice)} msgs "
-                f"| handles={handles_str} | facts={facts_str}"
-            )
+        tail_slice = messages[tail_start:]
+        droppable_tokens = sum(
+            count_tokens(_serialize_message_for_count(m), self.encoding_name) for m in older_slice
         )
-        surviving_tail = [strip_bound_reasoning_blocks(msg) for msg in messages[tail_start:]]
+        shifted_tokens = sum(
+            count_tokens(
+                _serialize_message_for_count(strip_bound_reasoning_blocks(m)),
+                self.encoding_name,
+            )
+            for m in tail_slice
+        )
+        prior_tier1_tokens = sum(
+            count_tokens(_serialize_message_for_count(cp), self.encoding_name)
+            for cp in prior_cp_msgs
+        )
+        # Respect explicit low token thresholds (e.g., unit tests passing 100) while keeping
+        # high wire-shift discipline on default 4500+ sessions.
+        eff_min_drop = min(self.min_droppable_tokens, self.min_tier2_tokens_for_auto_fold) if self.min_tier2_tokens_for_auto_fold > 0 else self.min_droppable_tokens
+        eff_min_margin = (
+            min(self.min_safety_margin_tokens, max(0.0, self.min_tier2_tokens_for_auto_fold * 0.25))
+            if 0 < self.min_tier2_tokens_for_auto_fold < 800
+            else self.min_safety_margin_tokens
+        )
+        if self.min_tier2_tokens_for_auto_fold > 0 and droppable_tokens < eff_min_drop:
+            return _assemble_with_committed()
+
+        tool_names: list[str] = []
+        tool_outputs: list[str] = []
+        saw_drift = False
+        completed_subgoals = 0
+        for msg in messages:
+            if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None):
+                for tc in msg.tool_calls:
+                    name = str(tc.get("name") or "")
+                    tool_names.append(name)
+                    if "edit" in name.lower() or "patch" in name.lower() or "write" in name.lower():
+                        completed_subgoals += 1
+            elif isinstance(msg, ToolMessage):
+                txt = _extract_plain_text(msg.content)
+                tool_outputs.append(txt)
+                low = txt.lower()
+                if any(m in low for m in ("410", "deprecated", "renamed", "schema_drift", "migration", "error:")):
+                    saw_drift = True
+                if "test_status=pass" in low or "verify=pass" in low:
+                    completed_subgoals += 1
+        completed_subgoals = max(completed_subgoals, len(tool_outputs) // 2)
+        phase = infer_observable_phase(tool_names, tool_outputs)
+        prompt_text = _extract_plain_text(messages[anchor_idx].content) if anchor_idx >= 0 else ""
+
+        econ = self._resolve_economics_for_request(model)
+        decision = should_fold_epoch_adaptive(
+            droppable_tokens=droppable_tokens,
+            shifted_tokens=shifted_tokens,
+            prior_tier1_tokens=prior_tier1_tokens,
+            checkpoint_tokens=self.max_checkpoint_tokens,
+            expected_remaining_turns=self.expected_remaining_turns,
+            economics=econ,
+            safety_margin_ratio=self.safety_margin_ratio,
+            min_safety_margin_tokens=eff_min_margin,
+            min_droppable_tokens=eff_min_drop,
+            breakpoint_pinned_tier1=self.breakpoint_pinned_tier1,
+            enable_adaptive_horizon=self.enable_adaptive_horizon,
+            turn=turn,
+            completed_subgoals=completed_subgoals,
+            prompt_text=prompt_text,
+            phase=phase,
+            saw_error_or_drift=saw_drift,
+            max_turns=self.max_turns,
+        )
+        self.fold_decisions.append(
+            {
+                "turn": turn,
+                "provider": econ.name,
+                "rho": econ.rho,
+                "h_hat": decision.h_hat,
+                "phase": phase,
+                "droppable_tokens": decision.droppable_tokens,
+                "shifted_tokens": decision.shifted_tokens,
+                "prior_tier1_tokens": decision.prior_tier1_tokens,
+                "delta_c_usd": round(decision.delta_c_usd, 6),
+                "delta_c_read_equiv_tokens": round(decision.delta_c_read_equiv_tokens, 1),
+                "safety_margin_tokens": round(decision.safety_margin_tokens, 1),
+                "should_fold": decision.should_fold,
+                "reason": decision.reason,
+            }
+        )
+        if not decision.should_fold:
+            return _assemble_with_committed()
+
+        epoch_id = len(self._epochs) + 1
+        cp_res = build_structured_checkpoint(
+            epoch_id=epoch_id,
+            folded_messages=older_slice,
+            handle_store=self.handle_store,
+            original_goal=prompt_text,
+            carry_forward_ids=self._carry_ids,
+            carry_forward_edits=self._carry_edits,
+            carry_forward_handles=self._carry_handles,
+            carry_forward_scalars=self._carry_scalars,
+            header_prefix=f"{_CHECKPOINT_PREFIX} {{epoch_id}}]",
+            max_tokens=self.max_checkpoint_tokens,
+            encoding_name=self.encoding_name,
+        )
+        self._carry_ids = list(dict.fromkeys([*self._carry_ids, *cp_res.pinned_ids]))[:8]
+        self._carry_edits = list(dict.fromkeys([*self._carry_edits, *cp_res.edit_clues]))[-4:]
+        self._carry_handles = list(dict.fromkeys([*self._carry_handles, *cp_res.handle_schemas]))[-4:]
+        self._carry_scalars = list(cp_res.inline_scalars)[:6]
+        self.committed_checkpoints.append(cp_res)
+
+        checkpoint_msg = HumanMessage(content=cp_res.text)
+        self._epochs.append((tail_start, checkpoint_msg))
+        self._last_fold_ai_count = total_ai_turns
+        surviving_tail = [strip_bound_reasoning_blocks(msg) for msg in tail_slice]
         self.stats["epoch_folds_applied"] += 1
-        return [*messages[:fold_start], checkpoint_msg, *surviving_tail]
+        return [*messages[:prefix_end], *(cp for _, cp in self._epochs), *surviving_tail]
 
     def _prepare_model_request(self, request: ModelRequest) -> ModelRequest:
         overrides: dict[str, Any] = {}
@@ -438,7 +608,7 @@ class StrataMiddleware(AgentMiddleware, BackendConsumer):
         if new_sys is not request.system_message:
             overrides["system_message"] = new_sys
 
-        folded = self._maybe_fold_messages(list(request.messages or ()))
+        folded = self._maybe_fold_messages(list(request.messages or ()), model=request.model)
         if folded is not None:
             overrides["messages"] = folded
 

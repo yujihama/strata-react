@@ -1,0 +1,16 @@
+{
+  "n_trials": 48,
+  "shared_disk_corrupt_rate": 0.5,
+  "shared_disk_corrupt_count": 24,
+  "shared_disk_double_write_count": 48,
+  "cow_corrupt_rate": 0.0,
+  "cow_corrupt_count": 0,
+  "cow_double_patch_count": 0,
+  "aba_hash_only_missed_count": 48,
+  "aba_ledger_caught_count": 48,
+  "double_patch_prevented_count": 48,
+  "cow_commit_p50_ms": 0.3708,
+  "cow_commit_p95_ms": 0.4064,
+  "cow_materialize_plus_pub_hold_unittest_p50_ms": 295.27,
+  "cow_materialize_plus_pub_hold_unittest_p95_ms": 342.1
+}

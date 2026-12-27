@@ -226,7 +226,7 @@ def test_public_exports() -> None:
     assert callable(make_handle_store_for_backend)
     assert callable(strip_bound_reasoning_blocks)
     assert StrataMiddleware is not None
-    assert __version__ == "0.4.0"
+    assert __version__ == "0.5.0"
     assert PrefixCoherentSubagentPool is not None
     assert set(("explorer", "analyzer", "patcher", "verifier")).issubset(
         DEFAULT_ROLE_CAPSULES.keys()
@@ -1224,6 +1224,9 @@ def test_v02_signed_thinking_stripped_on_fold_only() -> None:
             min_turns_between_folds=3,
             keep_tail_on_auto_fold=True,
             pin_tier2_tail=True,
+            # v0.5 defaults fold_account_for_tail_shift=True, which correctly blocks
+            # a net-negative premature fold here (1854 droppable vs 1878 shifted tokens).
+            fold_account_for_tail_shift=False,
         )
         res = await agent.ainvoke({"messages": [("user", "check thinking hygiene")]})
         assert res["messages"][-1].content == "done"
@@ -1327,6 +1330,9 @@ def test_v02_hysteresis_cooldown_and_pin_tier2_tail() -> None:
             min_tier2_tokens_for_auto_fold=2400,
             min_turns_between_folds=3,
             keep_tail_on_auto_fold=True,
+            # v0.5 defaults fold_account_for_tail_shift=True, which correctly blocks
+            # a net-negative premature fold here (1854 droppable vs 1878 shifted tokens).
+            fold_account_for_tail_shift=False,
         )
         res_long = await a_long.ainvoke({"messages": [("user", "long trace")]})
         assert res_long["trace_meta"]["folds_performed"] == 1

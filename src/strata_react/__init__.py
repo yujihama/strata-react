@@ -11,33 +11,62 @@ from strata_react.agent import (
 from strata_react.eag import EAGExecutor
 from strata_react.epochs import (
     StratifiedContextManager,
+    build_structured_checkpoint,
     count_tokens,
     strip_bound_reasoning_blocks,
 )
-from strata_react.handles import HandleStore
+from strata_react.handles import HandleStore, safe_ast_eval
 from strata_react.middleware import STRATA_MIDDLEWARE_PROTOCOL, StrataMiddleware
-from strata_react.swarm_runtime import DEFAULT_ROLE_CAPSULES, PrefixCoherentSubagentPool
+from strata_react.physics import OnlineHorizonEstimator, should_fold_epoch_adaptive
+from strata_react.swarm_runtime import (
+    AutoCommitDecision,
+    DEFAULT_ROLE_CAPSULES,
+    PrefixCoherentSubagentPool,
+    SchedulerMetrics,
+    evaluate_verified_turn1_commit,
+    verify_pool_prefix_coherence,
+)
+from strata_react.transactional import (
+    CascadeDriftMonitor,
+    CommitLedger,
+    CoWStaggeredCascadeRunner,
+    SlackGatedSpecVerifyPolicy,
+    TransactionalOverlayBackend,
+)
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
+    "AutoCommitDecision",
+    "CascadeDriftMonitor",
+    "CoWStaggeredCascadeRunner",
+    "CommitLedger",
     "DEFAULT_ROLE_CAPSULES",
     "EAGExecutor",
     "HandleStore",
     "KernelABI",
+    "OnlineHorizonEstimator",
     "PrefixCoherentSubagentPool",
     "STRATA_MIDDLEWARE_PROTOCOL",
+    "SchedulerMetrics",
+    "SlackGatedSpecVerifyPolicy",
     "StrataAgentState",
     "StrataMiddleware",
     "StratifiedContextManager",
     "TodoTracker",
+    "TransactionalOverlayBackend",
     "TurnProgressEntry",
     "__version__",
+    "build_structured_checkpoint",
     "count_tokens",
     "create_strata_agent",
+    "evaluate_verified_turn1_commit",
     "make_backend_tools",
     "make_handle_store_for_backend",
     "physics",
+    "safe_ast_eval",
+    "should_fold_epoch_adaptive",
     "strip_bound_reasoning_blocks",
     "types",
+    "verify_pool_prefix_coherence",
 ]
