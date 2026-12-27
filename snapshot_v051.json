@@ -2,7 +2,7 @@
   "version": "0.5.1",
   "generated_at_utc": "2026-12-27T03:39:48Z",
   "file_count": 30,
-  "total_bytes": 1509435,
+  "total_bytes": 1509628,
   "kernel_abi": {
     "bytes": 2162,
     "sha256": "7c7acbeb8013dfcf0ca86efc13c521292291ed567bcc2240aa6ee56b48294dbf"
@@ -11,8 +11,8 @@
   "v05_snapshot_sha256": "2203832569534a2bbfddb4faef9e373004b9a0d95d23f55f4262496c5271871f",
   "files": {
     "README.md": {
-      "bytes": 16051,
-      "sha256": "5d61244871ee08c5dba04e5377534b1dcebf20bfc037f49ad143f336edff5568"
+      "bytes": 16244,
+      "sha256": "e05d44e312041c8bc9bf8010d3719bd16b71b169fdd2f7241d60ba02b177a4c7"
     },
     "benchmarks/live_models.py": {
       "bytes": 88999,

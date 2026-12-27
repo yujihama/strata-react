@@ -171,3 +171,4 @@ agent = create_deep_agent(
 | [`docs/09_strata_v04_production_validation_report.md`](docs/09_strata_v04_production_validation_report.md) | v0.4 プロダクション実証レポート（36 ラン） |
 | [`docs/10_strata_v05_challenging_experiments_and_generalization.md`](docs/10_strata_v05_challenging_experiments_and_generalization.md) | v0.5.0 挑戦的実験（4 トラック）・棄却仮説・一般化・本番ライブ実証レポート |
 | [`docs/11_strata_v051_improvements_and_gpt62_sol_report.md`](docs/11_strata_v051_improvements_and_gpt62_sol_report.md) | **v0.5.1 改善・`gpt-6.2-sol` ライブ評価（C1–C5）・`v0.5.2` 課題レポート** |
+| [`research/efficiency-v05`](research/efficiency-v05/README.md) | 別実装による GPT-6 の履歴圧縮の検証（274 試行）と効率化アーキテクチャの評価（192 試行） |
